@@ -2,9 +2,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import Map from "@/components/Map";
-import { useStore } from "@/components/Store";
 import { Btn, Card, PriorityBadge } from "@/components/ui";
-import { submitCase } from "@/lib/engine";
 import { CITY_CENTER } from "@/lib/seed";
 import type { IncidentType, Priority } from "@/lib/types";
 
@@ -38,8 +36,7 @@ async function shrink(file: File): Promise<string> {
 }
 
 export default function Report() {
-  const { update, ready } = useStore();
-  const [species, setSpecies] = useState("dog");
+    const [species, setSpecies] = useState("dog");
   const [type, setType] = useState<IncidentType>("injured");
   const [description, setDescription] = useState("");
   const [landmark, setLandmark] = useState("");
@@ -52,6 +49,7 @@ export default function Report() {
   const [ack, setAck] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState<{ id: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
   // Live AI-triage preview from the server API (debounced).
   useEffect(() => {
@@ -80,20 +78,28 @@ export default function Report() {
     );
   }
 
-  function submit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     if (!pos) return setError("Please share your GPS location or tap the map to place a pin.");
     if (description.trim().length < 5) return setError("Please describe what you see.");
     if (!contact.trim()) return setError("A phone number lets rescuers reach you for directions.");
     if (!ack) return setError("Please confirm the safety notice.");
-    let id = "";
-    update((s, now) => {
-      const r = submitCase(s, { species, type, description, photo, lat: pos.lat, lng: pos.lng, landmark, reporterName: name, reporterContact: contact }, now);
-      id = r.caseId;
-      return r.state;
-    });
-    setDone({ id });
+    setBusy(true);
+    try {
+      const r = await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ species, type, description, photo, lat: pos.lat, lng: pos.lng, landmark, name, contact, safetyAck: true }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) return setError(j.error ?? "Could not send the report. Please try again.");
+      setDone({ id: j.id });
+    } catch {
+      setError("Network error - please check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (done) {
@@ -172,7 +178,7 @@ export default function Report() {
           I will keep a safe distance and will not attempt a dangerous rescue myself.
         </label>
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">{error}</p>}
-        <Btn type="submit" variant="accent" disabled={!ready}>Send report</Btn>
+        <Btn type="submit" variant="accent" disabled={busy}>{busy ? "Sending…" : "Send report"}</Btn>
       </form>
 
       <div className="space-y-4 lg:col-span-2">
