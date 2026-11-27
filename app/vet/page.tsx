@@ -3,13 +3,14 @@ import { useState } from "react";
 import Guard from "@/components/Guard";
 import { useStore } from "@/components/Store";
 import { Btn, Card, CaseLink, Empty, PriorityBadge, StatusPill, timeAgo } from "@/components/ui";
-import { addTreatment, advanceCase, canAdvance } from "@/lib/engine";
+import { canAdvance } from "@/lib/engine";
 import type { Case, Treatment } from "@/lib/types";
 
 const RECOVERY: Treatment["recovery"][] = ["critical", "stable", "improving", "recovered"];
 
-function VetCase({ c, vetId, vetName }: { c: Case; vetId: string; vetName: string }) {
-  const { update, now } = useStore();
+function VetCase({ c }: { c: Case }) {
+  const { act, now } = useStore();
+  const [err, setErr] = useState("");
   const [diagnosis, setDiagnosis] = useState("");
   const [treatment, setTreatment] = useState("");
   const [medicines, setMedicines] = useState("");
@@ -34,8 +35,11 @@ function VetCase({ c, vetId, vetName }: { c: Case; vetId: string; vetName: strin
           onSubmit={(e) => {
             e.preventDefault();
             if (!diagnosis.trim()) return;
-            update((s, t) => addTreatment(s, c.id, vetId, { diagnosis, treatment, medicines, recovery }, t));
-            setDiagnosis(""); setTreatment(""); setMedicines("");
+            setErr("");
+            void act({ action: "treatment", caseId: c.id, diagnosis, treatment, medicines, recovery }).then((r) => {
+              if (!r.ok) return setErr(r.error ?? "Failed");
+              setDiagnosis(""); setTreatment(""); setMedicines("");
+            });
           }}
         >
           <input aria-label="Diagnosis" placeholder="Diagnosis *" value={diagnosis} onChange={(e) => setDiagnosis(e.target.value)} />
@@ -47,11 +51,12 @@ function VetCase({ c, vetId, vetName }: { c: Case; vetId: string; vetName: strin
           <div className="flex gap-2 sm:col-span-2">
             <Btn type="submit">Save note</Btn>
             {c.status === "treatment" && (
-              <Btn variant="accent" disabled={!chk.ok} title={chk.reason} onClick={() => update((s, t) => advanceCase(s, c.id, vetName, t))}>
+              <Btn variant="accent" disabled={!chk.ok} title={chk.reason} onClick={() => void act({ action: "advance", caseId: c.id })}>
                 Move to recovery
               </Btn>
             )}
             {!chk.ok && c.status === "treatment" && <span className="self-center text-xs text-amber-700">{chk.reason}</span>}
+            {err && <span role="alert" className="self-center text-xs font-medium text-red-700">{err}</span>}
           </div>
         </form>
       ) : (
@@ -73,7 +78,7 @@ function Dashboard({ orgId }: { orgId: string }) {
       <div><h1 className="text-2xl font-bold">{vet.name}</h1><p className="text-sm text-slate-500">Veterinarian dashboard · licence {vet.registration}</p></div>
       <section>
         <h2 className="mb-2 text-lg font-bold">Patients ({open.length})</h2>
-        {open.length === 0 ? <Empty>No referred patients yet. When an NGO hands over a rescue, it appears here.</Empty> : <div className="space-y-3">{open.map((c) => <VetCase key={c.id} c={c} vetId={orgId} vetName={vet.name} />)}</div>}
+        {open.length === 0 ? <Empty>No referred patients yet. When an NGO hands over a rescue, it appears here.</Empty> : <div className="space-y-3">{open.map((c) => <VetCase key={c.id} c={c} />)}</div>}
       </section>
       <section>
         <h2 className="mb-2 text-lg font-bold">Past cases ({past.length})</h2>
@@ -85,5 +90,5 @@ function Dashboard({ orgId }: { orgId: string }) {
 }
 
 export default function VetPage() {
-  return <Guard role="vet">{(orgId) => <Dashboard orgId={orgId!} />}</Guard>;
+  return <Guard role="vet">{(orgId) => <Dashboard orgId={orgId} />}</Guard>;
 }

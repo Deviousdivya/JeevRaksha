@@ -2,14 +2,21 @@
 import { useState } from "react";
 import Guard from "@/components/Guard";
 import Map from "@/components/Map";
-import { slaFor, useStore } from "@/components/Store";
+import { useStore } from "@/components/Store";
+import { SLA_MINUTES } from "@/lib/triage";
 import { Btn, Card, CaseLink, Empty, PRIORITY_HEX, PriorityBadge, SlaTimer, Stepper, timeAgo } from "@/components/ui";
-import { acceptCase, advanceCase, assignResources, canAdvance, declineCase, setOrgAvailable } from "@/lib/engine";
+import { canAdvance } from "@/lib/engine";
 import { haversineKm } from "@/lib/geo";
 import type { Case, Org } from "@/lib/types";
 
 function ActiveCase({ c, org }: { c: Case; org: Org }) {
-  const { update, now } = useStore();
+  const { act, now } = useStore();
+  const [err, setErr] = useState("");
+  const run = async (body: Record<string, unknown>) => {
+    setErr("");
+    const r = await act(body);
+    if (!r.ok) setErr(r.error ?? "Failed");
+  };
   const [rescuer, setRescuer] = useState(c.rescuer ?? org.rescuers[0] ?? "");
   const [vehicle, setVehicle] = useState(c.vehicle ?? org.vehicles[0] ?? "");
   const chk = canAdvance(c);
@@ -31,32 +38,33 @@ function ActiveCase({ c, org }: { c: Case; org: Org }) {
           <select aria-label="Vehicle" value={vehicle} onChange={(e) => setVehicle(e.target.value)}>
             {org.vehicles.map((v) => <option key={v}>{v}</option>)}
           </select>
-          <Btn variant="ghost" onClick={() => update((s, t) => assignResources(s, c.id, rescuer, vehicle, org.name, t))}>
+          <Btn variant="ghost" onClick={() => run({ action: "assign", caseId: c.id, rescuer, vehicle })}>
             {c.rescuer ? "Update assignment" : "Assign"}
           </Btn>
         </div>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {label[c.status] && (
-          <Btn disabled={!chk.ok} title={chk.reason} onClick={() => update((s, t) => advanceCase(s, c.id, org.name, t))}>
+          <Btn disabled={!chk.ok} title={chk.reason} onClick={() => run({ action: "advance", caseId: c.id })}>
             {label[c.status]}
           </Btn>
         )}
         {c.status === "recovery" && (
           <>
-            <Btn onClick={() => update((s, t) => advanceCase(s, c.id, org.name, t, "shelter"))}>Move to shelter</Btn>
-            <Btn variant="accent" onClick={() => update((s, t) => advanceCase(s, c.id, org.name, t, "release"))}>Release to habitat</Btn>
+            <Btn onClick={() => run({ action: "advance", caseId: c.id, outcome: "shelter" })}>Move to shelter</Btn>
+            <Btn variant="accent" onClick={() => run({ action: "advance", caseId: c.id, outcome: "release" })}>Release to habitat</Btn>
           </>
         )}
         {c.status === "treatment" && <span className="text-sm text-slate-500">With veterinarian - awaiting diagnosis/recovery.</span>}
         {!chk.ok && chk.reason && c.status === "assigned" && <span className="text-xs text-amber-700">{chk.reason}</span>}
+        {err && <span role="alert" className="text-xs font-medium text-red-700">{err}</span>}
       </div>
     </Card>
   );
 }
 
 function Dashboard({ orgId }: { orgId: string }) {
-  const { state, update, now } = useStore();
+  const { state, act, now } = useStore();
   const org = state.orgs.find((o) => o.id === orgId);
   if (!org) return <Empty>Organisation not found.</Empty>;
   if (!org.verified)
@@ -72,7 +80,7 @@ function Dashboard({ orgId }: { orgId: string }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h1 className="text-2xl font-bold">{org.name}</h1><p className="text-sm text-slate-500">NGO dashboard · reg. {org.registration} · handles {org.species.join(", ")}</p></div>
         <label className="flex items-center gap-2 font-normal">
-          <input type="checkbox" className="!w-auto" checked={org.available} onChange={(e) => update((s, t) => setOrgAvailable(s, org.id, e.target.checked, t))} />
+          <input type="checkbox" className="!w-auto" checked={org.available} onChange={(e) => void act({ action: "availability", available: e.target.checked })} />
           Available for new cases
         </label>
       </div>
@@ -86,7 +94,7 @@ function Dashboard({ orgId }: { orgId: string }) {
                 {offers.map((c) => (
                   <Card key={c.id} className="border-l-4" >
                     <div className="flex flex-wrap items-center gap-2">
-                      <CaseLink id={c.id} /> <PriorityBadge p={c.priority} /> <SlaTimer c={c} now={now} sla={slaFor(c)} />
+                      <CaseLink id={c.id} /> <PriorityBadge p={c.priority} /> <SlaTimer c={c} now={now} sla={SLA_MINUTES[c.priority]} />
                       {c.escalations > 0 && <span className="rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">escalated ×{c.escalations}</span>}
                       {c.flags.length > 0 && <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800" title={c.flags.join("; ")}>⚑ flagged</span>}
                     </div>
@@ -94,8 +102,8 @@ function Dashboard({ orgId }: { orgId: string }) {
                     <p className="text-sm">{c.description}</p>
                     <ul className="mt-1 text-xs text-slate-500">{c.reasons.slice(1, 4).map((r) => <li key={r}>• {r}</li>)}</ul>
                     <div className="mt-3 flex gap-2">
-                      <Btn onClick={() => update((s, t) => acceptCase(s, c.id, org.id, t))}>Accept</Btn>
-                      <Btn variant="ghost" onClick={() => update((s, t) => declineCase(s, c.id, org.id, t))}>Decline</Btn>
+                      <Btn onClick={() => void act({ action: "accept", caseId: c.id })}>Accept</Btn>
+                      <Btn variant="ghost" onClick={() => void act({ action: "decline", caseId: c.id })}>Decline</Btn>
                     </div>
                   </Card>
                 ))}
@@ -125,5 +133,5 @@ function Dashboard({ orgId }: { orgId: string }) {
 }
 
 export default function NgoPage() {
-  return <Guard role="ngo">{(orgId) => <Dashboard orgId={orgId!} />}</Guard>;
+  return <Guard role="ngo">{(orgId) => <Dashboard orgId={orgId} />}</Guard>;
 }

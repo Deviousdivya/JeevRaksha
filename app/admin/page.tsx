@@ -1,9 +1,10 @@
 "use client";
+import { useState } from "react";
 import Guard from "@/components/Guard";
 import Map from "@/components/Map";
-import { slaFor, useStore } from "@/components/Store";
+import { useStore } from "@/components/Store";
 import { Btn, Card, CaseLink, PRIORITY_HEX, PriorityBadge, StatusPill, timeAgo } from "@/components/ui";
-import { computeStats, runEscalation, setOrgVerified } from "@/lib/engine";
+import { computeStats } from "@/lib/engine";
 import { CITY_CENTER } from "@/lib/seed";
 
 function Bars({ data, color = "bg-leaf-500" }: { data: Record<string, number>; color?: string }) {
@@ -24,7 +25,14 @@ function Bars({ data, color = "bg-leaf-500" }: { data: Record<string, number>; c
 }
 
 function Dashboard() {
-  const { state, update, now, resetDemo } = useStore();
+  const { state, act, now } = useStore();
+  const [notice, setNotice] = useState("");
+  const run = async (body: Record<string, unknown>) => {
+    const r = await act(body);
+    if (!r.ok) setNotice(r.error ?? "Failed");
+    else if (r.data?.newCode) setNotice(`New access code for ${r.data.orgName}: ${r.data.newCode} - shown once, share it securely.`);
+    else setNotice("");
+  };
   const st = computeStats(state);
   const active = state.cases.filter((c) => c.status !== "closed");
   const escalated = state.cases.filter((c) => (c.escalatedToAuthority || c.escalations > 0) && c.status !== "closed");
@@ -36,11 +44,12 @@ function Dashboard() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h1 className="text-2xl font-bold">Government / Admin dashboard</h1><p className="text-sm text-slate-500">Monitoring, verification, escalations and statistics</p></div>
         <div className="flex gap-2">
-          <Btn variant="accent" onClick={() => update((s, t) => runEscalation(s, t + 10 * 60_000, slaFor))} title="Simulates 10 minutes passing and runs the SLA escalation sweep">⏩ Fast-forward 10 min &amp; sweep</Btn>
-          <Btn variant="ghost" onClick={resetDemo}>Reset demo data</Btn>
+          <Btn variant="accent" onClick={() => run({ action: "fastForward" })} title="Simulates 10 minutes passing and runs the SLA escalation sweep">⏩ Fast-forward 10 min &amp; sweep</Btn>
+          <Btn variant="ghost" onClick={() => { if (window.confirm("This deletes ALL cases and restores the sample data. Continue?")) void run({ action: "resetDemo" }); }}>Reset demo data</Btn>
         </div>
       </div>
 
+      {notice && <p role="status" className="break-all rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-medium text-amber-900">{notice}</p>}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
         {[["Total cases", st.total], ["Active", st.active], ["Critical open", st.critical], ["Escalated", st.escalated], ["Flagged", st.flagged], ["Avg response", st.avgResponseMin ? `${st.avgResponseMin.toFixed(1)} min` : "-"]].map(([k, v]) => (
           <Card key={String(k)}><div className="text-2xl font-extrabold text-leaf-700">{v}</div><div className="text-xs text-slate-500">{k}</div></Card>
@@ -85,7 +94,8 @@ function Dashboard() {
             {state.orgs.filter((o) => o.kind !== "authority").map((o) => (
               <div key={o.id} className="flex items-center justify-between gap-2 border-b pb-2 text-sm last:border-0">
                 <div><div className="font-semibold">{o.name}</div><div className="text-xs text-slate-500">{o.kind} · reg. {o.registration}</div></div>
-                {o.verified ? <Btn variant="ghost" onClick={() => update((s, t) => setOrgVerified(s, o.id, false, "Admin", t))}>Revoke ✓</Btn> : <Btn onClick={() => update((s, t) => setOrgVerified(s, o.id, true, "Admin", t))}>Verify</Btn>}
+                {o.verified ? <Btn variant="ghost" onClick={() => run({ action: "revoke", orgId: o.id })}>Revoke ✓</Btn> : <Btn onClick={() => run({ action: "verify", orgId: o.id })}>Verify</Btn>}
+                {(o.kind === "ngo" || o.kind === "vet") && <Btn variant="ghost" onClick={() => run({ action: "resetCode", orgId: o.id })} title="Issue a new console access code">New code</Btn>}
               </div>
             ))}
           </Card>
