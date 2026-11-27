@@ -4,8 +4,11 @@ import type { Role } from "@/lib/types";
 import { useStore } from "./Store";
 import { Loading } from "./ui";
 
-/** Role-based access gate. Renders children only when the session has the right role. */
-export default function Guard({ role, children }: { role: Role; children: (orgId?: string) => React.ReactNode }) {
+/**
+ * Convenience gate for the UI. Real enforcement is on the server: every staff API checks the signed
+ * session cookie, so bypassing this component reveals nothing.
+ */
+export default function Guard({ role, children }: { role: Role; children: (orgId: string) => React.ReactNode }) {
   const { session, ready } = useStore();
   if (!ready) return <Loading />;
   if (!session || session.role !== role) {
@@ -14,10 +17,10 @@ export default function Guard({ role, children }: { role: Role; children: (orgId
         <div className="text-4xl" aria-hidden>🔒</div>
         <h1 className="mt-2 text-xl font-bold">Restricted area</h1>
         <p className="mt-1 text-sm text-slate-600">
-          This page is only available to <b>{role === "ngo" ? "NGO" : role === "vet" ? "veterinarian" : role}</b> accounts.
+          {session ? `You are signed in as ${session.role}, but this page is for ${role} accounts.` : `Please sign in with your ${role === "ngo" ? "NGO" : role} account.`}
         </p>
-        <Link href={`/login?as=${role}`} className="mt-4 inline-block rounded-lg bg-leaf-600 px-4 py-2 font-semibold text-white">
-          Sign in as {role}
+        <Link href="/login" className="mt-4 inline-block rounded-lg bg-leaf-600 px-4 py-2 font-semibold text-white">
+          Go to sign in
         </Link>
       </div>
     );
