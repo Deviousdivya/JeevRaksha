@@ -10,8 +10,10 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "dependencies": {
+    "@types/pg": "8.15.5",
     "leaflet": "1.9.4",
     "next": "16.4.6",
+    "pg": "8.16.3",
     "qrcode": "1.5.4",
     "react": "19.0.0",
     "react-dom": "19.0.0"
