@@ -100,7 +100,15 @@ export function timeAgo(ts: number, now: number): string {
   return `${Math.round(h / 24)} d ago`;
 }
 
-export function SlaTimer({ c, now, sla }: { c: Case; now: number; sla: number }) {
+export function SlaTimer({
+  c,
+  now,
+  sla,
+}: {
+  c: Pick<Case, "accepted" | "status" | "escalatedToAuthority" | "offeredAt">;
+  now: number;
+  sla: number;
+}) {
   if (c.accepted || c.status !== "reported" || c.escalatedToAuthority) return null;
   const left = Math.round((c.offeredAt + sla * 60000 - now) / 1000);
   const overdue = left <= 0;

@@ -1,23 +1,27 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { runEscalation } from "@/lib/engine";
-import { buildSeed } from "@/lib/seed";
-import { SLA_MINUTES } from "@/lib/triage";
-import type { AppState, Session } from "@/lib/types";
+import { APP_MODE } from "@/lib/mode";
+import type { StaffSession } from "@/lib/session";
+import type { AppState } from "@/lib/types";
 
-const KEY = "jeevraksha:v1";
-const SESSION_KEY = "jeevraksha:session";
+const EMPTY: AppState = { cases: [], orgs: [], notifications: [], audit: [] };
+const POLL_MS = 4000;
+
+export interface ActResult {
+  ok: boolean;
+  error?: string;
+  data?: Record<string, unknown>;
+}
 
 interface Ctx {
+  /** role-scoped snapshot from the server; refreshed every few seconds */
   state: AppState;
   ready: boolean;
   now: number;
-  session: Session | null;
-  /** Apply a pure state transition and persist it. */
-  update: (fn: (s: AppState, now: number) => AppState) => void;
-  login: (s: Session) => void;
-  logout: () => void;
-  resetDemo: () => void;
+  session: StaffSession | null;
+  act: (body: Record<string, unknown>) => Promise<ActResult>;
+  login: (orgId: string, code: string) => Promise<string | null>;
+  logout: () => Promise<void>;
 }
 
 const StoreCtx = createContext<Ctx | null>(null);
@@ -28,90 +32,89 @@ export function useStore(): Ctx {
   return c;
 }
 
-export const slaFor = (c: { priority: keyof typeof SLA_MINUTES }) => SLA_MINUTES[c.priority];
+async function post(url: string, body: unknown): Promise<{ ok: boolean; status: number; json: Record<string, unknown> }> {
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return { ok: r.ok, status: r.status, json: await r.json().catch(() => ({})) };
+  } catch {
+    return { ok: false, status: 0, json: { error: "Network error - please try again" } };
+  }
+}
 
+/** Server-backed staff store. On the public report site it stays idle and never calls staff APIs. */
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<AppState>({ cases: [], orgs: [], notifications: [], audit: [] });
-  const [ready, setReady] = useState(false);
-  const [session, setSession] = useState<Session | null>(null);
+  const staffSite = APP_MODE !== "report";
+  const [state, setState] = useState<AppState>(EMPTY);
+  const [session, setSession] = useState<StaffSession | null>(null);
+  const [ready, setReady] = useState(!staffSite);
   const [now, setNow] = useState(() => Date.now());
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const busy = useRef(false);
 
-  useEffect(() => {
-    let loaded: AppState | null = null;
+  const refresh = useCallback(async () => {
+    if (!staffSite || busy.current || document.hidden) return;
+    busy.current = true;
     try {
-      const raw = localStorage.getItem(KEY);
-      if (raw) loaded = JSON.parse(raw) as AppState;
-      const sess = localStorage.getItem(SESSION_KEY);
-      if (sess) setSession(JSON.parse(sess) as Session);
-    } catch {
-      /* corrupt or blocked storage: fall back to seed */
-    }
-    setState(loaded ?? buildSeed(Date.now()));
-    setReady(true);
-  }, []);
-
-  const persist = useCallback((s: AppState) => {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(s));
-    } catch {
-      /* quota exceeded (e.g. large photo) - keep working in memory */
-    }
-  }, []);
-
-  const update = useCallback(
-    (fn: (s: AppState, now: number) => AppState) => {
-      const t = Date.now();
-      const next = fn(stateRef.current, t);
-      stateRef.current = next;
-      setState(next);
-      persist(next);
-      setNow(t);
-    },
-    [persist],
-  );
-
-  // Clock tick + automatic escalation sweep.
-  useEffect(() => {
-    if (!ready) return;
-    const sweep = () => {
-      const t = Date.now();
-      const next = runEscalation(stateRef.current, t, slaFor);
-      setNow(t);
-      if (next !== stateRef.current) {
-        stateRef.current = next;
-        setState(next);
-        persist(next);
+      const r = await fetch("/api/console/state", { cache: "no-store" });
+      if (r.status === 401) {
+        setSession(null);
+        setState(EMPTY);
+      } else if (r.ok) {
+        const d = await r.json();
+        setSession(d.session);
+        setState(d.snapshot);
       }
+    } catch {
+      /* transient network error: keep the last snapshot and retry on the next tick */
+    } finally {
+      busy.current = false;
+      setReady(true);
+    }
+  }, [staffSite]);
+
+  useEffect(() => {
+    if (!staffSite) return;
+    refresh();
+    const poll = setInterval(refresh, POLL_MS);
+    const onVis = () => !document.hidden && refresh();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(poll);
+      document.removeEventListener("visibilitychange", onVis);
     };
-    sweep();
-    const id = setInterval(sweep, 10_000);
-    return () => clearInterval(id);
-  }, [ready, persist]);
+  }, [staffSite, refresh]);
 
-  const login = useCallback((s: Session) => {
-    setSession(s);
-    try {
-      localStorage.setItem(SESSION_KEY, JSON.stringify(s));
-    } catch {}
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
   }, []);
-  const logout = useCallback(() => {
-    setSession(null);
-    try {
-      localStorage.removeItem(SESSION_KEY);
-    } catch {}
-  }, []);
-  const resetDemo = useCallback(() => {
-    const fresh = buildSeed(Date.now());
-    stateRef.current = fresh;
-    setState(fresh);
-    persist(fresh);
-  }, [persist]);
 
-  const value = useMemo(
-    () => ({ state, ready, now, session, update, login, logout, resetDemo }),
-    [state, ready, now, session, update, login, logout, resetDemo],
+  const act = useCallback(async (body: Record<string, unknown>): Promise<ActResult> => {
+    const r = await post("/api/console/act", body);
+    if (r.status === 401) {
+      setSession(null);
+      setState(EMPTY);
+    }
+    if (r.ok && r.json.snapshot) setState(r.json.snapshot as AppState);
+    return { ok: r.ok, error: r.ok ? undefined : String(r.json.error ?? "Something went wrong"), data: r.json };
+  }, []);
+
+  const login = useCallback(
+    async (orgId: string, code: string) => {
+      const r = await post("/api/auth/login", { orgId, code });
+      if (!r.ok) return String(r.json.error ?? "Sign-in failed");
+      setSession(r.json.session as StaffSession);
+      await refresh();
+      return null;
+    },
+    [refresh],
   );
+
+  const logout = useCallback(async () => {
+    await post("/api/auth/logout", {});
+    setSession(null);
+    setState(EMPTY);
+  }, []);
+
+  const value = useMemo(() => ({ state, ready, now, session, act, login, logout }), [state, ready, now, session, act, login, logout]);
   return <StoreCtx.Provider value={value}>{children}</StoreCtx.Provider>;
 }
