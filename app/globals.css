@@ -1,0 +1,19 @@
+@import "leaflet/dist/leaflet.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased;
+}
+input,
+select,
+textarea {
+  @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-leaf-500 focus:ring-2 focus:ring-leaf-100;
+}
+label {
+  @apply mb-1 block text-sm font-medium text-slate-700;
+}
+.leaflet-container {
+  font-family: inherit;
+}
