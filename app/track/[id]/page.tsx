@@ -2,19 +2,28 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import Map from "@/components/Map";
-import { slaFor, useStore } from "@/components/Store";
-import { Card, Loading, PriorityBadge, SlaTimer, Stepper, timeAgo } from "@/components/ui";
-import { PRIORITY_HEX } from "@/components/ui";
+import { usePoll } from "@/components/usePoll";
+import { useStore } from "@/components/Store";
+import { Card, Loading, PRIORITY_HEX, PriorityBadge, SlaTimer, Stepper, timeAgo } from "@/components/ui";
+import { APP_MODE } from "@/lib/mode";
+import type { PublicCase } from "@/lib/views";
+
+interface Detail {
+  case: PublicCase;
+  private?: { reporterName: string; reporterContact: string; flags: string[]; reasons: string[]; escalations: number } | null;
+}
 
 export default function Track() {
   const { id } = useParams<{ id: string }>();
-  const { state, ready, now } = useStore();
-  if (!ready) return <Loading />;
-  const c = state.cases.find((x) => x.id === id);
-  if (!c) return <Card>Case <b>{id}</b> not found on this device. Case data in this demo is stored in the browser that created it.</Card>;
-  const org = state.orgs.find((o) => o.id === c.orgId);
-  const vet = state.orgs.find((o) => o.id === c.vetId);
-  const mine = state.notifications.filter((n) => n.to === `citizen:${c.id}`);
+  const { now } = useStore();
+  const staff = APP_MODE === "console";
+  const { data, error, loading } = usePoll<Detail>(staff ? `/api/console/cases/${id}` : `/api/reports/${id}`, 4000);
+
+  if (loading && !data) return <Loading />;
+  if (error?.status === 401) return <Card>Please <Link className="font-semibold text-leaf-700 underline" href="/login">sign in</Link> to view case details.</Card>;
+  if (!data) return <Card>Case <b className="font-mono">{id}</b> was not found. Check the ID and try again.</Card>;
+  const c = data.case;
+  const priv = data.private;
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
@@ -23,25 +32,41 @@ export default function Track() {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="font-mono text-2xl font-bold">{c.id}</h1>
             <PriorityBadge p={c.priority} />
-            <SlaTimer c={c} now={now} sla={slaFor(c)} />
+            <SlaTimer c={c} now={now} sla={c.slaMinutes} />
+            <span className="inline-flex items-center gap-1 text-xs text-leaf-700"><span className="h-2 w-2 animate-pulse rounded-full bg-leaf-500" /> live</span>
           </div>
           <p className="text-sm text-slate-500">
             {c.species} · {c.type} · reported {timeAgo(c.createdAt, now)} {c.landmark && `· ${c.landmark}`}
           </p>
         </div>
         <Stepper status={c.status} />
-        {c.escalatedToAuthority && (
+        {c.escalatedToAuthority && !c.accepted && (
           <p className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">This case was escalated to the authorities because no NGO could respond in time.</p>
         )}
         <Card>
           <h2 className="mb-2 font-bold">Status</h2>
           <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-            <dt className="text-slate-500">Responder</dt><dd>{c.accepted ? org?.name : org ? `Waiting for ${org.name}` : "Authorities"}</dd>
+            <dt className="text-slate-500">Responder</dt>
+            <dd>{c.accepted ? c.responder?.name : c.responder ? `Waiting for ${c.responder.name}` : "Authorities"}</dd>
             <dt className="text-slate-500">Rescuer</dt><dd>{c.rescuer ?? "Not assigned yet"}</dd>
             <dt className="text-slate-500">Vehicle</dt><dd>{c.vehicle ?? "-"}</dd>
-            <dt className="text-slate-500">Veterinarian</dt><dd>{vet?.name ?? "-"}</dd>
-            <dt className="text-slate-500">Animal ID</dt><dd><Link className="font-mono text-leaf-700 underline" href={`/animal/${c.animalId}`}>{c.animalId}</Link></dd>
+            <dt className="text-slate-500">Veterinarian</dt><dd>{c.vet?.name ?? "-"}</dd>
+            <dt className="text-slate-500">Animal ID</dt>
+            <dd><Link className="font-mono text-leaf-700 underline" href={`/animal/${c.animalId}`}>{c.animalId}</Link></dd>
           </dl>
+        </Card>
+        {priv && (
+          <Card className="border-amber-300 bg-amber-50">
+            <h2 className="mb-1 font-bold">Reporter (staff only)</h2>
+            <p className="text-sm">{priv.reporterName || "Anonymous"} · <a className="font-mono underline" href={`tel:${priv.reporterContact}`}>{priv.reporterContact}</a></p>
+            {priv.flags.length > 0 && <ul className="mt-1 list-disc pl-5 text-sm text-amber-900">{priv.flags.map((f) => <li key={f}>⚑ {f}</li>)}</ul>}
+            <p className="mt-2 text-xs font-semibold text-slate-600">Why this priority</p>
+            <ul className="list-disc pl-5 text-xs text-slate-600">{priv.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+          </Card>
+        )}
+        <Card>
+          <h2 className="mb-2 font-bold">What was reported</h2>
+          <p className="text-sm">{c.description || "-"}</p>
         </Card>
         <Card>
           <h2 className="mb-2 font-bold">Timeline</h2>
@@ -57,18 +82,12 @@ export default function Track() {
         </Card>
       </div>
       <div className="space-y-4">
-        <Map center={[c.lat, c.lng]} zoom={14} height={240} markers={[{ lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], label: c.id }, ...(org ? [{ lat: org.lat, lng: org.lng, color: "#1d6a47", square: true, label: org.name }] : [])]} />
+        <Map center={[c.lat, c.lng]} zoom={14} height={240} markers={[{ lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], label: c.id }, ...(c.responder ? [{ lat: c.responder.lat, lng: c.responder.lng, color: "#1d6a47", square: true, label: c.responder.name }] : [])]} />
         <Card>
           <h2 className="mb-1 font-bold">Safety advice</h2>
           <ul className="list-disc pl-5 text-sm text-slate-700">{c.advice.map((a) => <li key={a}>{a}</li>)}</ul>
         </Card>
-        <Card>
-          <h2 className="mb-1 font-bold">Updates sent to you</h2>
-          {mine.length === 0 && <p className="text-sm text-slate-500">None yet.</p>}
-          <ul className="space-y-1 text-sm">{mine.slice(0, 8).map((n) => <li key={n.id}>🔔 {n.text} <span className="text-xs text-slate-400">{timeAgo(n.at, now)}</span></li>)}</ul>
-        </Card>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        {c.photo && <img src={c.photo} alt="Reported animal" className="w-full rounded-xl" />}
+        {c.photo && /* eslint-disable-next-line @next/next/no-img-element */ <img src={c.photo} alt="Reported animal" className="w-full rounded-xl" />}
       </div>
     </div>
   );

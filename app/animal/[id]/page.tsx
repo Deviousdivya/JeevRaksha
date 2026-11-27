@@ -2,20 +2,20 @@
 import { useParams } from "next/navigation";
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
-import { useStore } from "@/components/Store";
+import { usePoll } from "@/components/usePoll";
 import { Card, Loading, StatusPill } from "@/components/ui";
+import type { PublicCase } from "@/lib/views";
 
 export default function AnimalRecord() {
   const { id } = useParams<{ id: string }>();
-  const { state, ready } = useStore();
+  const { data, loading } = usePoll<{ case: PublicCase }>(`/api/animals/${id}`, 10000);
   const [qr, setQr] = useState("");
   useEffect(() => {
     QRCode.toDataURL(`${window.location.origin}/animal/${id}`, { width: 220, margin: 1 }).then(setQr).catch(() => setQr(""));
   }, [id]);
-  if (!ready) return <Loading />;
-  const c = state.cases.find((x) => x.animalId === id);
-  if (!c) return <Card>No record for <b>{id}</b> on this device.</Card>;
-  const vet = state.orgs.find((o) => o.id === c.vetId);
+  if (loading && !data) return <Loading />;
+  if (!data) return <Card>No record found for <b>{id}</b>.</Card>;
+  const c = data.case;
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -27,7 +27,7 @@ export default function AnimalRecord() {
           <h1 className="font-mono text-3xl font-bold">{c.animalId}</h1>
           <p className="mt-1 text-slate-700">{c.species[0].toUpperCase() + c.species.slice(1)} · {c.type} · <StatusPill status={c.status} /></p>
           {c.outcome && <p className="text-sm text-slate-600">Outcome: {c.outcome === "release" ? "Released back to habitat" : "Placed in shelter"}</p>}
-          <p className="mt-1 text-xs text-slate-500">Scan to open this record. Reporter contact details are never shown here.</p>
+          <p className="mt-1 text-xs text-slate-500">Scan to open this record. Reporter details are never shown here.</p>
         </div>
       </Card>
       <Card>
@@ -38,7 +38,7 @@ export default function AnimalRecord() {
         </ol>
       </Card>
       <Card>
-        <h2 className="mb-2 font-bold">Treatment history {vet && <span className="text-sm font-normal text-slate-500">· {vet.name}</span>}</h2>
+        <h2 className="mb-2 font-bold">Treatment history {c.vet && <span className="text-sm font-normal text-slate-500">· {c.vet.name}</span>}</h2>
         {c.treatments.length === 0 ? <p className="text-sm text-slate-500">No treatment recorded.</p> : (
           <ul className="space-y-3">
             {c.treatments.map((t, i) => (
