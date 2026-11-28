@@ -38,6 +38,13 @@ Both are **the same Next.js codebase deployed as two Vercel projects** that talk
 | **Notifications** | Per-audience, stored in the DB, shown in the console bell |
 | **Trust & safety** | Verified-only matching, duplicate (~150 m / 3 h) and spam heuristics (flag, never block), audit log |
 
+## Maps & location
+
+- **Vector basemap** (MapLibre GL + OpenFreeMap "Liberty" style, OpenStreetMap data) with a one-tap **Satellite** switch (Esri imagery), zoom/fullscreen/scale controls, branded pins (pulsing for critical cases), responder badges, popups, and a real **heatmap** of rescue hotspots.
+- **Address search** with autocomplete, **reverse geocoding** (pin → street address, pre-fills the landmark), GPS with an accuracy circle and a draggable pin - all via `/api/geo/*`.
+- **Driving routes & ETA** from a responder to the animal: shown to the NGO ("Show route") and to the citizen on the live tracker ("Help is about 9 min away").
+- Geocoding uses Photon and routing uses the public OSRM server, both through `lib/geocode.ts`, so swapping to Google Maps / Mapbox / a self-hosted router is a one-file change. The public OSRM/Photon servers are fair-use: for production traffic, self-host them or use a paid provider. The addresses and coordinates a user types or picks are sent to these services to resolve them.
+
 ## Security & privacy model
 
 - **Server-enforced RBAC.** Staff APIs require an HMAC-signed, `httpOnly`, `SameSite=Lax`, 12-hour session cookie. Authorisation is decided from the session and the case row (e.g. an NGO may only act on cases offered to *it*; a vet only on its referred patients; admin-only actions are checked server-side). Client-sent names/org ids are never trusted.
@@ -48,7 +55,7 @@ Both are **the same Next.js codebase deployed as two Vercel projects** that talk
 
 ## Tech stack
 
-Next.js 16 (App Router) · React 19 · TypeScript · Tailwind · Leaflet/OpenStreetMap · `pg` → Neon Postgres · `qrcode`. Domain logic lives in framework-free, unit-tested TypeScript in [`lib/`](lib); `lib/engine.ts` state transitions run server-side inside row-locked DB transactions (`lib/repo.ts`).
+Next.js 16 (App Router) · React 19 · TypeScript · Tailwind · MapLibre GL (vector maps) · `pg` → Neon Postgres · `qrcode`. Domain logic lives in framework-free, unit-tested TypeScript in [`lib/`](lib); `lib/engine.ts` state transitions run server-side inside row-locked DB transactions (`lib/repo.ts`).
 
 ## Running locally
 
