@@ -136,3 +136,10 @@ export function Empty({ children }: { children: React.ReactNode }) {
 export function Loading() {
   return <p className="p-8 text-center text-slate-500">Loading…</p>;
 }
+
+export const ORG_ICON: Record<string, string> = { ngo: "🐾", vet: "⚕️", shelter: "🏠", authority: "🏛️" };
+
+export function formatEta(minutes: number): string {
+  const m = Math.max(1, Math.round(minutes));
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}

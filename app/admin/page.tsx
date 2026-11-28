@@ -3,7 +3,7 @@ import { useState } from "react";
 import Guard from "@/components/Guard";
 import Map from "@/components/Map";
 import { useStore } from "@/components/Store";
-import { Btn, Card, CaseLink, PRIORITY_HEX, PriorityBadge, StatusPill, timeAgo } from "@/components/ui";
+import { Btn, Card, CaseLink, ORG_ICON, PRIORITY_HEX, PriorityBadge, StatusPill, timeAgo } from "@/components/ui";
 import { computeStats } from "@/lib/engine";
 import { CITY_CENTER } from "@/lib/seed";
 
@@ -59,12 +59,12 @@ function Dashboard() {
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="lg:col-span-2">
           <h2 className="mb-2 text-lg font-bold">Active cases &amp; rescue hotspots</h2>
-          <Map center={CITY_CENTER} height={380} heat={state.cases.map((c) => ({ lat: c.lat, lng: c.lng, weight: c.priority === "critical" ? 3 : c.priority === "high" ? 2 : 1 }))}
+          <Map center={CITY_CENTER} height={440} fitKey="admin" heat={state.cases.map((c) => ({ lat: c.lat, lng: c.lng, weight: c.priority === "critical" ? 3 : c.priority === "high" ? 2 : 1 }))}
             markers={[
-              ...state.orgs.filter((o) => o.kind !== "authority").map((o) => ({ lat: o.lat, lng: o.lng, color: o.verified ? "#1d6a47" : "#94a3b8", square: true, label: `${o.name} (${o.kind}${o.verified ? "" : ", unverified"})` })),
-              ...active.map((c) => ({ lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], label: `${c.id} ${c.priority}`, href: `/track/${c.id}` })),
+              ...state.orgs.filter((o) => o.kind !== "authority").map((o) => ({ kind: "org" as const, icon: ORG_ICON[o.kind], lat: o.lat, lng: o.lng, color: o.verified ? "#1d6a47" : "#94a3b8", label: o.name, sub: `${o.kind}${o.verified ? "" : " - unverified"}` })),
+              ...active.map((c) => ({ lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], pulse: c.priority === "critical", label: `${c.id} · ${c.priority}`, sub: `${c.species} · ${c.status}`, href: `/track/${c.id}` })),
             ]} />
-          <p className="mt-1 text-xs text-slate-500">Red halos = historical incident density (hotspots). Squares = responders.</p>
+          <p className="mt-1 text-xs text-slate-500">Heatmap = incident density (hotspots). Pins = active cases, badges = responders. Use the Satellite button for imagery.</p>
         </div>
         <div className="space-y-4">
           <Card><h3 className="mb-2 font-bold">By priority</h3><Bars data={st.byPriority} color="bg-red-500" /></Card>

@@ -4,7 +4,9 @@ import { useParams } from "next/navigation";
 import Map from "@/components/Map";
 import { usePoll } from "@/components/usePoll";
 import { useStore } from "@/components/Store";
-import { Card, Loading, PRIORITY_HEX, PriorityBadge, SlaTimer, Stepper, timeAgo } from "@/components/ui";
+import { useState } from "react";
+import { Card, Loading, PRIORITY_HEX, PriorityBadge, SlaTimer, Stepper, formatEta, timeAgo } from "@/components/ui";
+import type { RouteInfo } from "@/components/MapView";
 import { APP_MODE } from "@/lib/mode";
 import type { PublicCase } from "@/lib/views";
 
@@ -17,6 +19,7 @@ export default function Track() {
   const { id } = useParams<{ id: string }>();
   const { now } = useStore();
   const staff = APP_MODE === "console";
+  const [eta, setEta] = useState<RouteInfo | null>(null);
   const { data, error, loading } = usePoll<Detail>(staff ? `/api/console/cases/${id}` : `/api/reports/${id}`, 4000);
 
   if (loading && !data) return <Loading />;
@@ -24,6 +27,7 @@ export default function Track() {
   if (!data) return <Card>Case <b className="font-mono">{id}</b> was not found. Check the ID and try again.</Card>;
   const c = data.case;
   const priv = data.private;
+  const enRoute = !!c.responder && c.accepted && (c.status === "assigned" || c.status === "rescue");
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
@@ -82,7 +86,24 @@ export default function Track() {
         </Card>
       </div>
       <div className="space-y-4">
-        <Map center={[c.lat, c.lng]} zoom={14} height={240} markers={[{ lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], label: c.id }, ...(c.responder ? [{ lat: c.responder.lat, lng: c.responder.lng, color: "#1d6a47", square: true, label: c.responder.name }] : [])]} />
+        {enRoute && eta && (
+          <div className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm">
+            <span className="text-2xl" aria-hidden>🚑</span>
+            <div><div className="font-bold text-blue-900">Help is about {formatEta(eta.durationMin)} away</div><div className="text-xs text-blue-800">{eta.distanceKm.toFixed(1)} km by road from {c.responder?.name} (estimate)</div></div>
+          </div>
+        )}
+        <Map
+          center={[c.lat, c.lng]}
+          zoom={15}
+          height={300}
+          fitKey={enRoute ? `${c.id}-route` : undefined}
+          route={enRoute && c.responder ? { from: [c.responder.lat, c.responder.lng], to: [c.lat, c.lng] } : null}
+          onRoute={setEta}
+          markers={[
+            { lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], pulse: c.status !== "closed", label: "Animal location", sub: c.landmark || c.species },
+            ...(c.responder ? [{ kind: "org" as const, icon: "🐾", lat: c.responder.lat, lng: c.responder.lng, color: "#1d6a47", label: c.responder.name, sub: "Rescue team" }] : []),
+          ]}
+        />
         <Card>
           <h2 className="mb-1 font-bold">Safety advice</h2>
           <ul className="list-disc pl-5 text-sm text-slate-700">{c.advice.map((a) => <li key={a}>{a}</li>)}</ul>

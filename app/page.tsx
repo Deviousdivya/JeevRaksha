@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import Map from "@/components/Map";
 import { useStore } from "@/components/Store";
 import { usePoll } from "@/components/usePoll";
-import { Card, Loading, PRIORITY_HEX } from "@/components/ui";
+import { Card, Loading, ORG_ICON, PRIORITY_HEX } from "@/components/ui";
 import { APP_MODE, CONSOLE_URL } from "@/lib/mode";
 import { CITY_CENTER } from "@/lib/seed";
 import type { Priority } from "@/lib/types";
@@ -63,16 +63,17 @@ function PublicHome() {
           {data ? (
             <Map
               center={CITY_CENTER}
-              height={360}
+              height={400}
+              fitKey="home"
               markers={[
-                ...data.cases.map((c) => ({ lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], label: `${c.priority} · ${c.species} · ${c.status}` })),
-                ...data.orgs.map((o) => ({ lat: o.lat, lng: o.lng, color: "#1d6a47", square: true, label: `${o.name} (${o.kind})` })),
+                ...data.cases.map((c) => ({ lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], pulse: c.priority === "critical", label: `${c.priority[0].toUpperCase()}${c.priority.slice(1)} priority · ${c.species}`, sub: `Status: ${c.status}` })),
+                ...data.orgs.map((o) => ({ kind: "org" as const, icon: ORG_ICON[o.kind], lat: o.lat, lng: o.lng, color: "#1d6a47", label: o.name, sub: o.kind === "ngo" ? "Rescue NGO" : o.kind === "vet" ? "Veterinary clinic" : "Shelter" })),
               ]}
             />
           ) : (
-            <div className="h-[360px] animate-pulse rounded-xl bg-slate-200" />
+            <div className="h-[400px] animate-pulse rounded-xl bg-slate-200" />
           )}
-          <p className="mt-2 text-xs text-slate-500">Live map: circles are active cases (colour = priority, location approximate), squares are verified responders.</p>
+          <p className="mt-2 text-xs text-slate-500">Live map: pins are active cases (colour = priority, pulsing = critical, location approximate); badges are verified rescuers, vets and shelters.</p>
         </div>
       </section>
 
