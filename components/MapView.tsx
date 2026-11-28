@@ -41,6 +41,9 @@ interface Props {
   fitKey?: string;
 }
 
+// Tile decoding runs in a worker served as a static file (see scripts/copy-maplibre-worker.mjs).
+if (typeof window !== "undefined") maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
+
 const STREETS = "https://tiles.openfreemap.org/styles/liberty";
 const SATELLITE: maplibregl.StyleSpecification = {
   version: 8,

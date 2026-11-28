@@ -14,4 +14,4 @@ export function proxy(req: NextRequest) {
   return NextResponse.next();
 }
 
-export const config = { matcher: ["/((?!_next/|favicon.ico|robots.txt).*)"] };
+export const config = { matcher: ["/((?!_next/|maplibre/|favicon.ico|robots.txt).*)"] };
