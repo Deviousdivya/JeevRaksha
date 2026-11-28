@@ -1,4 +1,4 @@
-@import "leaflet/dist/leaflet.css";
+@import "maplibre-gl/dist/maplibre-gl.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -14,6 +14,17 @@ textarea {
 label {
   @apply mb-1 block text-sm font-medium text-slate-700;
 }
-.leaflet-container {
-  font-family: inherit;
-}
+
+/* ---- map markers & popups ---- */
+.jr-pin { position: relative; width: 30px; height: 40px; cursor: pointer; filter: drop-shadow(0 2px 3px rgba(0,0,0,.3)); }
+.jr-pin svg { display: block; }
+.jr-pulse { position: absolute; left: 3px; top: 2px; width: 24px; height: 24px; border-radius: 9999px; opacity: .5; animation: jr-ping 1.6s ease-out infinite; z-index: -1; }
+@keyframes jr-ping { 0% { transform: scale(.6); opacity: .6; } 100% { transform: scale(2.4); opacity: 0; } }
+.jr-org { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; background: #fff; border: 2px solid #1d6a47; font-size: 15px; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
+.jr-popup { font-family: system-ui, "Segoe UI", Roboto, sans-serif; padding: 2px 2px 0; }
+.jr-popup-title { font-weight: 700; font-size: 13px; color: #0f172a; }
+.jr-popup-sub { font-size: 12px; color: #475569; margin-top: 2px; text-transform: capitalize; }
+.jr-popup-link { display: inline-block; margin-top: 6px; font-size: 12px; font-weight: 600; color: #1d6a47; text-decoration: none; }
+.jr-style-btn { width: auto !important; padding: 0 10px; font-size: 12px; font-weight: 600; color: #0f172a; }
+.maplibregl-popup-content { border-radius: 12px; padding: 10px 12px; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.maplibregl-ctrl-group { border-radius: 10px !important; overflow: hidden; }
