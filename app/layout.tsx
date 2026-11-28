@@ -18,7 +18,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <Nav />
           <main className="mx-auto max-w-6xl px-4 py-6">{children}</main>
           <footer className="mx-auto max-w-6xl px-4 pb-10 pt-4 text-xs text-slate-500">
-            JeevRaksha demo - case data is stored in your browser only. In an emergency, call your local animal helpline or
+            JeevRaksha is a demonstration platform seeded with sample data. In an emergency, call your local animal helpline or
             veterinarian. Never put yourself at risk to rescue an animal.
           </footer>
         </StoreProvider>
