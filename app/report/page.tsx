@@ -1,7 +1,8 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Map from "@/components/Map";
+import PlaceSearch from "@/components/PlaceSearch";
 import { Btn, Card, PriorityBadge } from "@/components/ui";
 import { CITY_CENTER } from "@/lib/seed";
 import type { IncidentType, Priority } from "@/lib/types";
@@ -36,7 +37,7 @@ async function shrink(file: File): Promise<string> {
 }
 
 export default function Report() {
-    const [species, setSpecies] = useState("dog");
+  const [species, setSpecies] = useState("dog");
   const [type, setType] = useState<IncidentType>("injured");
   const [description, setDescription] = useState("");
   const [landmark, setLandmark] = useState("");
@@ -45,6 +46,9 @@ export default function Report() {
   const [photo, setPhoto] = useState<string>();
   const [pos, setPos] = useState<{ lat: number; lng: number } | null>(null);
   const [gpsMsg, setGpsMsg] = useState("");
+  const [accuracy, setAccuracy] = useState<{ lat: number; lng: number; meters: number } | null>(null);
+  const [address, setAddress] = useState("");
+  const landmarkTouched = useRef(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [ack, setAck] = useState(false);
   const [error, setError] = useState("");
@@ -65,13 +69,37 @@ export default function Report() {
     return () => clearTimeout(t);
   }, [type, species, description]);
 
+  // Reverse-geocode the pin into a street address and pre-fill the landmark field.
+  useEffect(() => {
+    if (!pos) return;
+    const ctl = new AbortController();
+    setAddress("");
+    const t = setTimeout(async () => {
+      try {
+        const r = await fetch(`/api/geo/reverse?at=${pos.lat.toFixed(5)},${pos.lng.toFixed(5)}`, { signal: ctl.signal });
+        if (!r.ok) return;
+        const d = (await r.json()) as { place: { label: string; short: string } | null };
+        if (!d.place) return;
+        setAddress(d.place.label);
+        if (!landmarkTouched.current) setLandmark(d.place.short);
+      } catch {
+        /* address is a convenience; the coordinates are what matter */
+      }
+    }, 300);
+    return () => {
+      clearTimeout(t);
+      ctl.abort();
+    };
+  }, [pos]);
+
   function locate() {
     if (!navigator.geolocation) return setGpsMsg("GPS not supported - tap the map instead.");
     setGpsMsg("Locating…");
     navigator.geolocation.getCurrentPosition(
       (p) => {
         setPos({ lat: p.coords.latitude, lng: p.coords.longitude });
-        setGpsMsg(`Location captured (±${Math.round(p.coords.accuracy)} m)`);
+        setAccuracy({ lat: p.coords.latitude, lng: p.coords.longitude, meters: p.coords.accuracy });
+        setGpsMsg(`Location captured (accurate to about ${Math.round(p.coords.accuracy)} m). Drag the pin if it is slightly off.`);
       },
       () => setGpsMsg("Couldn't get GPS - tap the map to drop a pin instead."),
       { enableHighAccuracy: true, timeout: 10000 },
@@ -160,7 +188,7 @@ export default function Report() {
         </div>
         <div>
           <label htmlFor="lm">Landmark / address</label>
-          <input id="lm" value={landmark} onChange={(e) => setLandmark(e.target.value)} placeholder="Near the bus stop on 5th Main" maxLength={160} />
+          <input id="lm" value={landmark} onChange={(e) => { landmarkTouched.current = true; setLandmark(e.target.value); }} placeholder="Near the bus stop on 5th Main" maxLength={160} />
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
@@ -182,14 +210,32 @@ export default function Report() {
       </form>
 
       <div className="space-y-4 lg:col-span-2">
-        <Card>
-          <h2 className="mb-2 font-bold">1. Location</h2>
-          <div className="mb-2 flex flex-wrap items-center gap-2">
-            <Btn variant="ghost" onClick={locate}>📍 Use my GPS</Btn>
-            <span className="text-xs text-slate-500">{gpsMsg || "or tap the map"}</span>
+        <Card className="space-y-3">
+          <h2 className="font-bold">1. Where is the animal?</h2>
+          <PlaceSearch
+            near={pos ?? undefined}
+            onSelect={(p) => { setPos({ lat: p.lat, lng: p.lng }); setAccuracy(null); setGpsMsg("Location set from search. Drag the pin to fine-tune."); }}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Btn variant="ghost" onClick={locate}>📍 Use my current location</Btn>
+            <span className="text-xs text-slate-500">{gpsMsg || "or search above / tap the map"}</span>
           </div>
-          <Map center={pos ? [pos.lat, pos.lng] : CITY_CENTER} zoom={pos ? 15 : 12} height={260} pick={pos} onPick={(lat, lng) => { setPos({ lat, lng }); setGpsMsg("Pin placed on map"); }} />
-          {pos && <p className="mt-1 font-mono text-xs text-slate-500">{pos.lat.toFixed(5)}, {pos.lng.toFixed(5)}</p>}
+          <Map
+            center={pos ? [pos.lat, pos.lng] : CITY_CENTER}
+            zoom={pos ? 16 : 11}
+            height={340}
+            pick={pos}
+            accuracy={accuracy}
+            onPick={(lat, lng) => { setPos({ lat, lng }); setAccuracy(null); setGpsMsg("Pin placed on the map."); }}
+          />
+          {pos ? (
+            <div className="rounded-lg bg-leaf-50 p-2.5 text-sm">
+              <div className="font-semibold text-leaf-700">📍 {address || "Finding address…"}</div>
+              <div className="font-mono text-xs text-slate-500">{pos.lat.toFixed(5)}, {pos.lng.toFixed(5)}</div>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">Tap the map to drop a pin on the exact spot, or search for a street or landmark.</p>
+          )}
         </Card>
         <Card>
           <h2 className="mb-2 font-bold">2. Live AI triage</h2>
