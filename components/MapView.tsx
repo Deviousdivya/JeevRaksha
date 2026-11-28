@@ -1,15 +1,25 @@
 "use client";
+import * as maplibregl from "maplibre-gl";
 import { useEffect, useRef } from "react";
-import type { Map as LMap, LayerGroup } from "leaflet";
 
 export interface MapMarker {
   lat: number;
   lng: number;
   color: string;
   label?: string;
-  radius?: number;
-  square?: boolean;
+  sub?: string;
   href?: string;
+  /** "case" = teardrop pin (animal), "org" = rounded badge (responder) */
+  kind?: "case" | "org";
+  icon?: string;
+  pulse?: boolean;
+  /** legacy alias for kind: "org" */
+  square?: boolean;
+}
+
+export interface RouteInfo {
+  distanceKm: number;
+  durationMin: number;
 }
 
 interface Props {
@@ -17,69 +27,343 @@ interface Props {
   zoom?: number;
   markers?: MapMarker[];
   height?: number;
-  /** enables click-to-pick; shows a draggable pin */
+  /** draggable "location" pin; tap/click the map or drag the pin to move it */
   pick?: { lat: number; lng: number } | null;
   onPick?: (lat: number, lng: number) => void;
-  /** heat circles for hotspots */
+  /** GPS accuracy circle */
+  accuracy?: { lat: number; lng: number; meters: number } | null;
+  /** weighted points rendered as a real heatmap */
   heat?: { lat: number; lng: number; weight: number }[];
+  /** driving route between two points (fetched through /api/geo/route) */
+  route?: { from: [number, number]; to: [number, number] } | null;
+  onRoute?: (r: RouteInfo | null) => void;
+  /** zoom to show all markers; re-fits whenever this key changes */
+  fitKey?: string;
 }
 
-export default function MapView({ center, zoom = 12, markers = [], height = 320, pick, onPick, heat = [] }: Props) {
-  const el = useRef<HTMLDivElement>(null);
-  const map = useRef<LMap | null>(null);
-  const layer = useRef<LayerGroup | null>(null);
-  const onPickRef = useRef(onPick);
-  onPickRef.current = onPick;
-  const LRef = useRef<typeof import("leaflet") | null>(null);
+const STREETS = "https://tiles.openfreemap.org/styles/liberty";
+const SATELLITE: maplibregl.StyleSpecification = {
+  version: 8,
+  sources: {
+    imagery: {
+      type: "raster",
+      tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: "Imagery © Esri, Maxar, Earthstar Geographics",
+    },
+    places: {
+      type: "raster",
+      tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"],
+      tileSize: 256,
+      maxzoom: 19,
+    },
+  },
+  layers: [
+    { id: "imagery", type: "raster", source: "imagery" },
+    { id: "places", type: "raster", source: "places" },
+  ],
+};
 
+const empty = { type: "FeatureCollection", features: [] } as GeoJSON.FeatureCollection;
+
+function circlePolygon(lat: number, lng: number, meters: number): GeoJSON.Feature<GeoJSON.Polygon> {
+  const pts: [number, number][] = [];
+  const dLat = meters / 111_320;
+  const dLng = meters / (111_320 * Math.cos((lat * Math.PI) / 180));
+  for (let i = 0; i <= 48; i++) {
+    const a = (i / 48) * 2 * Math.PI;
+    pts.push([lng + dLng * Math.cos(a), lat + dLat * Math.sin(a)]);
+  }
+  return { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [pts] } };
+}
+
+function pinElement(m: MapMarker): HTMLElement {
+  const el = document.createElement("div");
+  const org = (m.kind ?? (m.square ? "org" : "case")) === "org";
+  if (org) {
+    el.className = "jr-org";
+    el.style.borderColor = m.color;
+    el.textContent = m.icon ?? "🐾";
+  } else {
+    el.className = "jr-pin";
+    el.innerHTML = `<svg width="30" height="40" viewBox="0 0 30 40" aria-hidden="true"><ellipse cx="15" cy="37" rx="6" ry="2.2" fill="rgba(0,0,0,.25)"/><path d="M15 36C15 36 28 24 28 14a13 13 0 0 0-26 0c0 10 13 22 13 22Z" fill="${m.color}" stroke="#fff" stroke-width="2"/><circle cx="15" cy="14" r="5" fill="#fff"/></svg>`;
+    if (m.pulse) {
+      const ring = document.createElement("span");
+      ring.className = "jr-pulse";
+      ring.style.background = m.color;
+      el.prepend(ring);
+    }
+  }
+  if (m.label) el.setAttribute("aria-label", m.label);
+  el.setAttribute("role", "img");
+  return el;
+}
+
+function popupNode(m: MapMarker): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "jr-popup";
+  const t = document.createElement("div");
+  t.className = "jr-popup-title";
+  t.textContent = m.label ?? "";
+  box.appendChild(t);
+  if (m.sub) {
+    const s = document.createElement("div");
+    s.className = "jr-popup-sub";
+    s.textContent = m.sub;
+    box.appendChild(s);
+  }
+  if (m.href && m.href.startsWith("/")) {
+    const a = document.createElement("a");
+    a.href = m.href;
+    a.className = "jr-popup-link";
+    a.textContent = "View details →";
+    box.appendChild(a);
+  }
+  return box;
+}
+
+class StyleToggle implements maplibregl.IControl {
+  private el?: HTMLElement;
+  constructor(private onToggle: () => "map" | "satellite") {}
+  onAdd() {
+    const wrap = document.createElement("div");
+    wrap.className = "maplibregl-ctrl maplibregl-ctrl-group";
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "jr-style-btn";
+    b.textContent = "Satellite";
+    b.title = "Switch between map and satellite imagery";
+    b.onclick = () => {
+      b.textContent = this.onToggle() === "map" ? "Satellite" : "Map";
+    };
+    wrap.appendChild(b);
+    this.el = wrap;
+    return wrap;
+  }
+  onRemove() {
+    this.el?.remove();
+  }
+}
+
+export default function MapView({
+  center,
+  zoom = 12,
+  markers = [],
+  height = 320,
+  pick,
+  onPick,
+  accuracy,
+  heat = [],
+  route,
+  onRoute,
+  fitKey,
+}: Props) {
+  const box = useRef<HTMLDivElement>(null);
+  const map = useRef<maplibregl.Map | null>(null);
+  const pins = useRef<maplibregl.Marker[]>([]);
+  const pickPin = useRef<maplibregl.Marker | null>(null);
+  const routeData = useRef<GeoJSON.FeatureCollection>(empty);
+  const latest = useRef({ heat, accuracy, onPick, onRoute });
+  latest.current = { heat, accuracy, onPick, onRoute };
+  const fitted = useRef<string | null>(null);
+
+  /** (Re)create overlay sources/layers. Called on every style load because switching basemaps wipes them. */
+  function syncOverlays() {
+    const m = map.current;
+    if (!m) return;
+    try {
+      if (!m.getStyle()) return;
+      applyOverlays(m);
+    } catch {
+      /* style still loading: the style.load handler calls us again */
+    }
+  }
+
+  function applyOverlays(m: maplibregl.Map) {
+    const { heat: h, accuracy: a } = latest.current;
+    const heatData: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: h.map((p) => ({ type: "Feature", properties: { w: p.weight }, geometry: { type: "Point", coordinates: [p.lng, p.lat] } })),
+    };
+    const accData: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: a ? [circlePolygon(a.lat, a.lng, a.meters)] : [] };
+
+    const upsert = (id: string, data: GeoJSON.FeatureCollection, layers: maplibregl.LayerSpecification[]) => {
+      const src = m.getSource(id) as maplibregl.GeoJSONSource | undefined;
+      if (src) return src.setData(data);
+      m.addSource(id, { type: "geojson", data });
+      layers.forEach((l) => m.addLayer(l));
+    };
+    upsert("jr-heat", heatData, [
+      {
+        id: "jr-heat",
+        type: "heatmap",
+        source: "jr-heat",
+        paint: {
+          "heatmap-weight": ["get", "w"],
+          "heatmap-intensity": 0.8,
+          "heatmap-radius": 38,
+          "heatmap-opacity": 0.65,
+          "heatmap-color": ["interpolate", ["linear"], ["heatmap-density"], 0, "rgba(255,200,0,0)", 0.25, "rgba(255,200,0,.55)", 0.5, "rgba(255,120,0,.75)", 0.8, "rgba(220,38,38,.85)", 1, "rgba(153,27,27,.95)"],
+        },
+      },
+    ]);
+    upsert("jr-acc", accData, [
+      { id: "jr-acc-fill", type: "fill", source: "jr-acc", paint: { "fill-color": "#1a73e8", "fill-opacity": 0.15 } },
+      { id: "jr-acc-line", type: "line", source: "jr-acc", paint: { "line-color": "#1a73e8", "line-width": 1.5, "line-opacity": 0.6 } },
+    ]);
+    upsert("jr-route", routeData.current, [
+      { id: "jr-route-casing", type: "line", source: "jr-route", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": 9 } },
+      { id: "jr-route-line", type: "line", source: "jr-route", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#1a73e8", "line-width": 5 } },
+    ]);
+  }
+
+  // ---- create the map once ----
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const L = (await import("leaflet")).default;
-      if (cancelled || !el.current || map.current) return;
-      LRef.current = L;
-      const m = L.map(el.current, { scrollWheelZoom: false }).setView(center, zoom);
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: "&copy; OpenStreetMap contributors",
-        maxZoom: 19,
-      }).addTo(m);
-      layer.current = L.layerGroup().addTo(m);
-      m.on("click", (e) => onPickRef.current?.(e.latlng.lat, e.latlng.lng));
-      map.current = m;
-      draw();
-    })();
+    if (!box.current) return;
+    let style: "map" | "satellite" = "map";
+    const m = new maplibregl.Map({
+      container: box.current,
+      style: STREETS,
+      center: [center[1], center[0]],
+      zoom,
+      attributionControl: { compact: true },
+      cooperativeGestures: true,
+    });
+    map.current = m;
+    m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+    m.addControl(new maplibregl.FullscreenControl(), "top-right");
+    m.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
+    m.addControl(
+      new StyleToggle(() => {
+        style = style === "map" ? "satellite" : "map";
+        m.setStyle(style === "map" ? STREETS : SATELLITE);
+        return style;
+      }),
+      "top-left",
+    );
+    m.on("style.load", syncOverlays);
+    m.on("load", () => {
+      syncOverlays();
+    });
+    m.on("click", (e) => latest.current.onPick?.(e.lngLat.lat, e.lngLat.lng));
+    const ro = new ResizeObserver(() => m.resize());
+    ro.observe(box.current);
     return () => {
-      cancelled = true;
-      map.current?.remove();
+      ro.disconnect();
+      pins.current.forEach((p) => p.remove());
+      pins.current = [];
+      pickPin.current?.remove();
+      pickPin.current = null;
+      m.remove();
       map.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function draw() {
-    const L = LRef.current;
-    if (!L || !layer.current) return;
-    layer.current.clearLayers();
-    for (const h of heat) {
-      L.circle([h.lat, h.lng], { radius: 500 + h.weight * 300, color: "#dc2626", weight: 0, fillColor: "#dc2626", fillOpacity: 0.12 }).addTo(layer.current);
-    }
-    for (const mk of markers) {
-      const m = mk.square
-        ? L.rectangle([[mk.lat - 0.0025, mk.lng - 0.0025], [mk.lat + 0.0025, mk.lng + 0.0025]], { color: "#fff", weight: 2, fillColor: mk.color, fillOpacity: 0.95 })
-        : L.circleMarker([mk.lat, mk.lng], { radius: mk.radius ?? 9, color: "#fff", weight: 2, fillColor: mk.color, fillOpacity: 0.95 });
-      if (mk.label) m.bindTooltip(mk.label);
-      if (mk.href) m.on("click", () => (window.location.href = mk.href!));
-      m.addTo(layer.current);
-    }
-    if (pick) {
-      L.circleMarker([pick.lat, pick.lng], { radius: 11, color: "#1d6a47", weight: 3, fillColor: "#fff", fillOpacity: 1 }).addTo(layer.current);
-    }
-  }
+  // Parents re-render every second (countdown timers) and rebuild these arrays each time, so effects are
+  // keyed on content, not identity - otherwise pins would be torn down and popups closed every tick.
+  const markersKey = JSON.stringify(markers);
+  const heatKey = JSON.stringify(heat);
+  const accKey = JSON.stringify(accuracy ?? null);
+  const pickKey = pick ? `${pick.lat},${pick.lng}` : "";
 
-  useEffect(draw, [markers, heat, pick]);
+  // ---- markers ----
   useEffect(() => {
-    map.current?.setView(center, map.current.getZoom());
-  }, [center[0], center[1]]); // eslint-disable-line react-hooks/exhaustive-deps
+    const m = map.current;
+    if (!m) return;
+    pins.current.forEach((p) => p.remove());
+    pins.current = markers.map((mk) => {
+      const org = (mk.kind ?? (mk.square ? "org" : "case")) === "org";
+      const marker = new maplibregl.Marker({ element: pinElement(mk), anchor: org ? "center" : "bottom" }).setLngLat([mk.lng, mk.lat]);
+      if (mk.label) marker.setPopup(new maplibregl.Popup({ offset: org ? 18 : 34, closeButton: false, maxWidth: "240px" }).setDOMContent(popupNode(mk)));
+      return marker.addTo(m);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [markersKey]);
 
-  return <div ref={el} style={{ height }} className="z-0 w-full overflow-hidden rounded-xl border border-slate-200" role="application" aria-label="Map" />;
+  // ---- draggable location pin ----
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    if (!pick) {
+      pickPin.current?.remove();
+      pickPin.current = null;
+      return;
+    }
+    if (!pickPin.current) {
+      const el = pinElement({ lat: 0, lng: 0, color: "#1d6a47", label: "Selected location", pulse: true });
+      const p = new maplibregl.Marker({ element: el, anchor: "bottom", draggable: true }).setLngLat([pick.lng, pick.lat]).addTo(m);
+      p.on("dragend", () => {
+        const ll = p.getLngLat();
+        latest.current.onPick?.(ll.lat, ll.lng);
+      });
+      pickPin.current = p;
+    } else {
+      pickPin.current.setLngLat([pick.lng, pick.lat]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickKey]);
+
+  // ---- heat + accuracy overlays ----
+  useEffect(() => {
+    syncOverlays();
+  }, [heatKey, accKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- camera: fit to markers, otherwise follow `center` ----
+  const key = fitKey ?? "";
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    const pts: [number, number][] = markers.map((x) => [x.lng, x.lat]);
+    if (pick) pts.push([pick.lng, pick.lat]);
+    if (fitKey !== undefined && pts.length > 1) {
+      if (fitted.current === key) return;
+      fitted.current = key;
+      const b = new maplibregl.LngLatBounds(pts[0], pts[0]);
+      pts.forEach((p) => b.extend(p));
+      m.fitBounds(b, { padding: 60, maxZoom: 15, duration: 600 });
+    } else {
+      m.easeTo({ center: [center[1], center[0]], zoom: Math.max(m.getZoom(), zoom), duration: 600 });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [center[0], center[1], key, markers.length, pickKey]);
+
+  // ---- driving route ----
+  const rk = route ? `${route.from.join(",")}|${route.to.join(",")}` : "";
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    const apply = (coords: [number, number][]) => {
+      routeData.current = coords.length
+        ? { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords } }] }
+        : empty;
+      (m.getSource("jr-route") as maplibregl.GeoJSONSource | undefined)?.setData(routeData.current);
+    };
+    if (!route) {
+      apply([]);
+      latest.current.onRoute?.(null);
+      return;
+    }
+    const ctl = new AbortController();
+    fetch(`/api/geo/route?from=${route.from.join(",")}&to=${route.to.join(",")}`, { signal: ctl.signal })
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((d: { route: (RouteInfo & { geometry: [number, number][] }) | null }) => {
+        if (!d.route) throw new Error("no route");
+        apply(d.route.geometry);
+        latest.current.onRoute?.({ distanceKm: d.route.distanceKm, durationMin: d.route.durationMin });
+        const b = new maplibregl.LngLatBounds(d.route.geometry[0], d.route.geometry[0]);
+        d.route.geometry.forEach((p) => b.extend(p));
+        m.fitBounds(b, { padding: 60, maxZoom: 15, duration: 600 });
+      })
+      .catch((e) => {
+        if (e?.name === "AbortError") return;
+        apply([]);
+        latest.current.onRoute?.(null);
+      });
+    return () => ctl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rk]);
+
+  return <div ref={box} style={{ height }} className="relative z-0 w-full overflow-hidden rounded-xl border border-slate-200 shadow-sm" role="application" aria-label="Interactive map" />;
 }
