@@ -9,6 +9,8 @@ import { SLA_MINUTES } from "./triage.ts";
 import type { AppState, Org } from "./types.ts";
 
 export const CITY_CENTER: [number, number] = [12.9716, 77.5946];
+/** Neutral starting view for pickers: the whole country, so nobody is shown someone else's city. */
+export const INDIA_CENTER: [number, number] = [22.6, 79.0];
 
 export const SEED_ORGS: Org[] = [
   { id: "ngo-1", name: "Paws & Hearts Rescue", kind: "ngo", lat: 12.9352, lng: 77.6245, verified: true, available: true, species: ["dog", "cat", "cow", "bird"], rescuers: ["Arjun", "Meera", "Imran"], vehicles: ["Ambulance KA-01-AB-1204", "Rescue Van KA-03-CD-8841"], registration: "KA/NGO/2016/0412" },

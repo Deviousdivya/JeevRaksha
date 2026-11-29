@@ -1,7 +1,8 @@
-import { nearestShelter, nearestVet, rankResponders } from "./assign.ts";
+import { explainMatch, nearestShelter, nearestVet, rankResponders } from "./assign.ts";
 import { screenReport } from "./fraud.ts";
-import { triage } from "./triage.ts";
+import { priorityFromScore, triage } from "./triage.ts";
 import type {
+  AiAssessment,
   AppState,
   AuditEntry,
   Case,
@@ -51,6 +52,9 @@ export interface NewCaseInput {
   landmark: string;
   reporterName: string;
   reporterContact: string;
+  reporterEmail?: string;
+  /** sha-256 of the reporter's private key */
+  reporterKeyHash?: string;
 }
 
 export function submitCase(s: AppState, input: NewCaseInput, now: number): { state: AppState; caseId: string } {
@@ -73,6 +77,9 @@ export function submitCase(s: AppState, input: NewCaseInput, now: number): { sta
     landmark: input.landmark.trim(),
     reporterName: input.reporterName.trim() || "Anonymous",
     reporterContact: input.reporterContact.trim(),
+    reporterEmail: input.reporterEmail?.trim() || undefined,
+    reporterKeyHash: input.reporterKeyHash,
+    messages: [],
     createdAt: now,
     priority: t.priority,
     score: t.score,
@@ -89,21 +96,21 @@ export function submitCase(s: AppState, input: NewCaseInput, now: number): { sta
     treatments: [],
   };
 
-  const ranked = rankResponders(base, s.orgs);
+  const ranked = rankResponders(base, s.orgs, [], s.load);
   let next: AppState = { ...s };
   if (ranked.length) {
     base.orgId = ranked[0].org.id;
     base.timeline.push({
       at: now,
       status: "note",
-      text: `Auto-matched to ${ranked[0].org.name} (${ranked[0].distanceKm.toFixed(1)} km away)`,
+      text: `Matched to ${ranked[0].org.name} (${explainMatch(ranked[0], input.species)})`,
       by: "system",
     });
     next = { ...next, cases: [base, ...next.cases] };
     next = notify(next, `org:${ranked[0].org.id}`, id, `New ${t.priority.toUpperCase()} case ${ranked[0].distanceKm.toFixed(1)} km away - respond within ${t.slaMinutes} min`, now);
   } else {
     base.escalatedToAuthority = true;
-    base.timeline.push({ at: now, status: "escalated", text: "No eligible NGO available - escalated to authorities", by: "system" });
+    base.timeline.push({ at: now, status: "escalated", text: "No verified responder covers this area yet (within 60 km) - sent to the authorities for urgent attention", by: "system" });
     next = { ...next, cases: [base, ...next.cases] };
   }
   next = notify(next, `citizen:${id}`, id, "Your report was received and sent to the nearest verified rescuer.", now);
@@ -136,7 +143,7 @@ export function acceptCase(s: AppState, caseId: string, orgId: string, now: numb
 }
 
 function reoffer(s: AppState, c: Case, now: number, reason: string, actor: string): AppState {
-  const ranked = rankResponders(c, s.orgs, c.orgId ? [c.orgId] : []);
+  const ranked = rankResponders(c, s.orgs, c.orgId ? [c.orgId] : [], s.load);
   if (ranked.length && c.escalations < MAX_NGO_ESCALATIONS) {
     const next = ranked[0];
     let n = patchCase(s, c.id, (x) => ({
@@ -378,4 +385,87 @@ export function computeStats(s: AppState) {
     byPriority,
     ngoPerf,
   };
+}
+
+// ------------------------------------------------------------------ masked messaging
+
+export const MAX_MESSAGE_LEN = 500;
+const MAX_MESSAGES = 200;
+
+/**
+ * Add a message to a case thread. The reporter and responders talk through the platform, so neither side
+ * has to hand out a phone number to coordinate (exact gate, directions, "the dog moved to the park").
+ */
+export function addMessage(s: AppState, caseId: string, from: "reporter" | "responder", text: string, by: string, now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  const body = text.replace(/\s+/g, " ").trim().slice(0, MAX_MESSAGE_LEN);
+  if (!c || !body || c.status === "closed") return s;
+  const msg = { id: uid("m"), at: now, from, by, text: body };
+  let n = patchCase(s, caseId, (x) => ({ ...x, messages: [...(x.messages ?? []), msg].slice(-MAX_MESSAGES) }));
+  if (from === "reporter") {
+    if (c.orgId) n = notify(n, `org:${c.orgId}`, caseId, `New message from the reporter on ${caseId}`, now);
+    if (c.vetId && c.status === "treatment") n = notify(n, `org:${c.vetId}`, caseId, `New message from the reporter on ${caseId}`, now);
+  } else {
+    n = notify(n, `citizen:${caseId}`, caseId, `${by} sent you a message`, now);
+  }
+  return n;
+}
+
+// ------------------------------------------------------------------ AI second opinion
+
+/**
+ * Fold a vision/LLM assessment into an already-accepted case. The report is never held back for AI: it is
+ * dispatched immediately on rule-based triage, then refined here. The AI can only RAISE urgency, so a
+ * prompt-injected or wrong low score can never delay help.
+ */
+export function applyAiAssessment(s: AppState, caseId: string, ai: AiAssessment, advice: string[], now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c || c.status === "closed" || c.ai) return s;
+  const severity = Math.max(0, Math.min(100, Math.round(ai.severity)));
+  const score = Math.max(c.score, severity);
+  const priority = priorityFromScore(score);
+  const raised = priority !== c.priority && score > c.score;
+  const flags = [...c.flags];
+  if (!ai.looksReal) flags.push("AI review: this does not look like a genuine animal incident");
+  if (!ai.speciesMatches && ai.speciesSeen) flags.push(`AI review: photo appears to show ${ai.speciesSeen}, reported as ${c.species}`);
+  const reasons = [...c.reasons, `AI vision review: ${ai.summary.slice(0, 220)}`];
+  if (ai.injuries.length) reasons.push(`Visible injuries: ${ai.injuries.slice(0, 4).join(", ")}`);
+  const mergedAdvice = [...c.advice, ...advice.filter((a) => !c.advice.includes(a))].slice(0, 7);
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    ai,
+    score,
+    priority,
+    reasons,
+    advice: mergedAdvice,
+    flags,
+    timeline: [
+      ...x.timeline,
+      { at: now, status: "note", text: `AI vision review: severity ${severity}/100 (${Math.round(ai.confidence * 100)}% confidence)${raised ? `, priority raised to ${priority.toUpperCase()}` : ""}`, by: "AI" },
+    ],
+  }));
+  if (raised) {
+    if (c.orgId && !c.accepted) n = notify(n, `org:${c.orgId}`, caseId, `Priority raised to ${priority.toUpperCase()} after AI review - ${caseId}`, now);
+    if (priority === "critical") n = notify(n, "admin", caseId, `Case ${caseId} raised to CRITICAL after AI review`, now);
+  }
+  return audit(n, "AI", "case.ai_review", `${caseId}: severity ${severity}`, now);
+}
+
+// ------------------------------------------------------------------ privacy
+
+/** Reporter-requested erasure: removes every personal field from the case while keeping the rescue record. */
+export function eraseReporterData(s: AppState, caseId: string, now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c) return s;
+  const n = patchCase(s, caseId, (x) => ({
+    ...x,
+    reporterName: "",
+    reporterContact: "",
+    reporterEmail: undefined,
+    reporterKeyHash: undefined,
+    messages: [],
+    photo: undefined,
+    timeline: [...x.timeline, { at: now, status: "note", text: "Reporter personal data erased at their request", by: "reporter" }],
+  }));
+  return audit(n, "reporter", "privacy.erase", caseId, now);
 }
