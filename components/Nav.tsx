@@ -3,6 +3,7 @@ import { Bell, ChevronDown, LogOut, Menu, Settings, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { useLocale, useT } from "@/lib/i18n";
 import { APP_MODE, CONSOLE_URL, REPORT_URL } from "@/lib/mode";
 import Logo from "./Logo";
 import { useStore } from "./Store";
@@ -104,6 +105,8 @@ function UserMenu() {
 export default function Nav() {
   const path = usePathname();
   const { session, ready } = useStore();
+  const t = useT();
+  const { locale, setLocale } = useLocale();
   const [mobile, setMobile] = useState(false);
   useEffect(() => setMobile(false), [path]);
 
@@ -113,8 +116,8 @@ export default function Nav() {
 
   const links: { href: string; label: string; external?: boolean }[] = [];
   if (reportSite) {
-    links.push({ href: "/report", label: "Report an animal" }, { href: "/track", label: "Track a case" });
-    if (path === "/") links.push({ href: "#how-it-works", label: "How it works" });
+    links.push({ href: "/report", label: t("nav.report") }, { href: "/track", label: t("nav.track") });
+    if (path === "/") links.push({ href: "#how-it-works", label: t("nav.how") });
   }
   if (staffSite && session) {
     if (session.role === "ngo") links.push({ href: "/ngo", label: "Dashboard" });
@@ -146,6 +149,16 @@ export default function Nav() {
           )}
         </nav>
         <div className="ml-auto flex items-center gap-2 md:ml-0">
+          {APP_MODE !== "console" && (
+            <button
+              onClick={() => setLocale(locale === "en" ? "hi" : "en")}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-ink-700 shadow-sm hover:bg-slate-50"
+              aria-label="Change language"
+              lang={locale === "en" ? "hi" : "en"}
+            >
+              {t("lang.switch")}
+            </button>
+          )}
           {staffSite && ready && session && (
             <>
               <NotificationBell />
@@ -165,16 +178,16 @@ export default function Nav() {
           {APP_MODE === "report" && (
             <>
               <a href={consoleHref("/login")} className="hidden rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-ink-700 shadow-sm hover:bg-slate-50 lg:block">
-                Responder login
+                {t("nav.responder")}
               </a>
               <Link href="/report" className="rounded-xl bg-paw-500 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-paw-600">
-                Report now
+                {t("nav.reportNow")}
               </Link>
             </>
           )}
           {APP_MODE === "all" && !session && (
             <Link href="/report" className="rounded-xl bg-paw-500 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-paw-600">
-              Report now
+              {t("nav.reportNow")}
             </Link>
           )}
           <button className="grid h-10 w-10 place-items-center rounded-xl hover:bg-slate-100 md:hidden" aria-label={mobile ? "Close menu" : "Open menu"} aria-expanded={mobile} onClick={() => setMobile(!mobile)}>
@@ -184,7 +197,7 @@ export default function Nav() {
       </div>
       {mobile && (
         <nav className="border-t border-slate-100 bg-white px-4 py-3 md:hidden" aria-label="Mobile">
-          {[...links, ...(APP_MODE === "report" ? [{ href: consoleHref("/login"), label: "Responder login" }] : [])].map((l) => (
+          {[...links, ...(APP_MODE === "report" ? [{ href: consoleHref("/login"), label: t("nav.responder") }] : [])].map((l) => (
             <a key={l.href + l.label} href={l.href} className="block rounded-lg px-3 py-2.5 text-sm font-medium text-ink-700 hover:bg-slate-50">
               {l.label}
             </a>

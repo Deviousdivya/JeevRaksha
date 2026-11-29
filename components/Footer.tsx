@@ -1,8 +1,11 @@
+"use client";
 import Link from "next/link";
+import { useT } from "@/lib/i18n";
 import { APP_MODE, CONSOLE_URL, REPORT_URL } from "@/lib/mode";
 import { LogoMark } from "./Logo";
 
 export default function Footer() {
+  const t = useT();
   const report = APP_MODE !== "console";
   const consoleHref = (p: string) => (APP_MODE === "report" ? `${CONSOLE_URL}${p}` : p);
   return (
@@ -15,17 +18,15 @@ export default function Footer() {
               Jeev<span className="text-leaf-600">Raksha</span>
             </span>
           </div>
-          <p className="mt-3 max-w-md text-sm leading-relaxed text-ink-500">
-            A coordination platform that connects citizens with verified NGOs, veterinarians, shelters and authorities, so every animal in need is reached faster and followed until recovery.
-          </p>
+          <p className="mt-3 max-w-md text-sm leading-relaxed text-ink-500">{t("foot.blurb")}</p>
         </div>
         <div>
-          <h3 className="text-sm font-bold">For citizens</h3>
+          <h3 className="text-sm font-bold">{t("foot.citizens")}</h3>
           <ul className="mt-3 space-y-2 text-sm text-ink-500">
             {report ? (
               <>
-                <li><Link className="hover:text-leaf-700" href="/report">Report an animal</Link></li>
-                <li><Link className="hover:text-leaf-700" href="/track">Track a case</Link></li>
+                <li><Link className="hover:text-leaf-700" href="/report">{t("nav.report")}</Link></li>
+                <li><Link className="hover:text-leaf-700" href="/track">{t("nav.track")}</Link></li>
               </>
             ) : (
               <li><a className="hover:text-leaf-700" href={REPORT_URL || "#"}>Public report site</a></li>
@@ -33,17 +34,21 @@ export default function Footer() {
           </ul>
         </div>
         <div>
-          <h3 className="text-sm font-bold">For responders</h3>
+          <h3 className="text-sm font-bold">{t("foot.responders")}</h3>
           <ul className="mt-3 space-y-2 text-sm text-ink-500">
-            <li><a className="hover:text-leaf-700" href={consoleHref("/register")}>Register your organisation</a></li>
-            <li><a className="hover:text-leaf-700" href={consoleHref("/login")}>Sign in to the console</a></li>
+            <li><a className="hover:text-leaf-700" href={consoleHref("/register")}>{t("cta.register")}</a></li>
+            <li><a className="hover:text-leaf-700" href={consoleHref("/login")}>{t("cta.signin")}</a></li>
           </ul>
         </div>
       </div>
       <div className="border-t border-slate-100">
-        <p className="page py-4 text-xs leading-relaxed text-slate-500">
-          In an emergency, call your local animal helpline or veterinarian. Never put yourself at risk to rescue an animal. JeevRaksha is a coordination tool and does not replace emergency services.
-        </p>
+        <div className="page flex flex-wrap items-center justify-between gap-3 py-4">
+          <p className="max-w-3xl text-xs leading-relaxed text-slate-500">{t("foot.emergency")}</p>
+          <p className="flex gap-4 text-xs font-medium text-slate-500">
+            <Link className="hover:text-leaf-700" href="/privacy">{t("foot.privacy")}</Link>
+            <Link className="hover:text-leaf-700" href="/terms">{t("foot.terms")}</Link>
+          </p>
+        </div>
       </div>
     </footer>
   );

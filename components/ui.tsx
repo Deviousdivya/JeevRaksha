@@ -1,6 +1,7 @@
 "use client";
 import { AlertTriangle, CheckCircle2, Info, Loader2, XCircle, type LucideIcon } from "lucide-react";
 import Link from "next/link";
+import { useT, type Key } from "@/lib/i18n";
 import type { Case, CaseStatus, Priority } from "@/lib/types";
 
 export const PRIORITY_STYLE: Record<Priority, string> = {
@@ -29,11 +30,13 @@ export const STAGES: { key: CaseStatus; label: string }[] = [
 export const ORG_ICON: Record<string, string> = { ngo: "paw", vet: "vet", shelter: "home", authority: "gov" };
 
 export function PriorityBadge({ p }: { p: Priority }) {
-  return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${PRIORITY_STYLE[p]}`}>{p}</span>;
+  const t = useT();
+  return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${PRIORITY_STYLE[p]}`}>{t(`prio.${p}` as Key)}</span>;
 }
 
 export function StatusPill({ status }: { status: CaseStatus }) {
-  const label = STAGES.find((s) => s.key === status)?.label ?? status;
+  const t = useT();
+  const label = t(`stage.${status}` as Key);
   return <span className="inline-flex items-center rounded-full bg-leaf-100 px-2.5 py-0.5 text-xs font-semibold text-leaf-700">{label}</span>;
 }
 
@@ -49,6 +52,7 @@ export function Badge({ children, tone = "slate" }: { children: React.ReactNode;
 }
 
 export function Stepper({ status }: { status: CaseStatus }) {
+  const t = useT();
   const idx = STAGES.findIndex((s) => s.key === status);
   return (
     <ol className="flex flex-wrap items-center gap-1.5" aria-label="Case progress">
@@ -61,7 +65,7 @@ export function Stepper({ status }: { status: CaseStatus }) {
           }`}
         >
           {i < idx && <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />}
-          {s.label}
+          {t(`stage.${s.key}` as Key)}
         </li>
       ))}
     </ol>
