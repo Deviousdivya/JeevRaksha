@@ -18,7 +18,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   return json({
     case: publicCase(c, orgs),
     private: owner
-      ? { reporterName: c.reporterName, reporterContact: c.reporterContact, flags: c.flags, reasons: c.reasons, escalations: c.escalations }
+      ? { reporterName: c.reporterName, reporterContact: c.reporterContact, reporterEmail: c.reporterEmail ?? null, flags: c.flags, reasons: c.reasons, escalations: c.escalations, messages: c.messages ?? [], ai: c.ai ?? null }
       : null,
   });
 }

@@ -1,5 +1,7 @@
+import { after } from "next/server";
 import {
   acceptCase,
+  addMessage,
   addTreatment,
   advanceCase,
   assignResources,
@@ -11,8 +13,9 @@ import {
   updateOrgProfile,
 } from "@/lib/engine";
 import { pool, removeDemoData } from "@/lib/db";
-import { fail, getSession, isValidId, json, sameOrigin } from "@/lib/http";
-import { createAdminUser, findUserById, readAll, setUserDisabled, setUserPassword, withState } from "@/lib/repo";
+import { fail, getSession, isValidId, json, originOf, sameOrigin } from "@/lib/http";
+import { mailHtml, sendMail } from "@/lib/mailer";
+import { createAdminUser, findUserById, forgetSessionCache, readAll, readCase, setUserDisabled, setUserPassword, withState } from "@/lib/repo";
 import { hashCode, newTempPassword, passwordProblem, type StaffSession } from "@/lib/session";
 import { SLA_MINUTES } from "@/lib/triage";
 import type { Case, Outcome, Treatment } from "@/lib/types";
@@ -102,6 +105,27 @@ export async function POST(req: Request) {
         if (!isValidId(orgId)) throw new HttpError("Invalid organisation", 400);
         const note = s(b.note, 300);
         if (action === "reject" && note.length < 3) throw new HttpError("Please give the applicant a short reason", 400);
+        const target = (await readAll({ target: "x", includeAudit: false })).orgs.find((o) => o.id === orgId);
+        if (target?.email) {
+          const origin = originOf(req);
+          after(async () => {
+            await sendMail({
+              to: target.email!,
+              subject: action === "reject" ? "Your JeevRaksha application" : action === "approve" ? "Your organisation is approved" : "Your JeevRaksha access has changed",
+              text:
+                action === "approve"
+                  ? `${target.name} is approved on JeevRaksha. Sign in to start receiving nearby cases: ${origin}/login`
+                  : action === "reject"
+                    ? `${target.name} could not be approved. Reason: ${note}`
+                    : `Verification for ${target.name} was revoked.`,
+              html: mailHtml(
+                action === "approve" ? "You're approved" : action === "reject" ? "Application not approved" : "Access changed",
+                [action === "approve" ? `${target.name} is now a verified responder. You'll start receiving nearby cases.` : action === "reject" ? `We could not approve ${target.name}. Reason: ${note}` : `Verification for ${target.name} was revoked.`],
+                action === "approve" ? { label: "Open the console", url: `${origin}/login` } : undefined,
+              ),
+            });
+          });
+        }
         await withState({}, (st) => {
           if (!st.orgs.some((o) => o.id === orgId)) throw new HttpError("Organisation not found", 404);
           return {
@@ -129,10 +153,12 @@ export async function POST(req: Request) {
         if (action === "resetPassword") {
           const temp = newTempPassword();
           await setUserPassword(target.id, hashCode(temp));
+          forgetSessionCache(target.id);
           extra = { tempPassword: temp, email: target.email };
         } else {
           if (target.id === session.userId) throw new HttpError("You cannot disable your own account", 400);
           await setUserDisabled(target.id, b.disabled !== false);
+          forgetSessionCache(target.id);
         }
       }
       return json({ snapshot: await snapshot(session), ...extra });
@@ -178,6 +204,14 @@ export async function POST(req: Request) {
           next = advanceCase(st, caseId, isAdmin ? "Admin" : session.name, now, outcome);
           break;
         }
+        case "message": {
+          const ok = isAdmin || (isNgo && c.accepted) || isVet;
+          if (!ok) throw new HttpError("denied", 403);
+          const text = s(b.text, 500);
+          if (!text) throw new HttpError("Write a message first", 400);
+          next = addMessage(st, caseId, "responder", text, isAdmin ? "Administrator" : session.name, now);
+          break;
+        }
         case "treatment": {
           if (!isVet) throw new HttpError("denied", 403);
           const diagnosis = s(b.diagnosis, 300);
@@ -190,6 +224,23 @@ export async function POST(req: Request) {
           throw new HttpError("Unknown action", 400);
       }
       return { state: next, result: null };
+    });
+    const origin = originOf(req);
+    after(async () => {
+      try {
+        const c = await readCase(caseId);
+        if (!c?.reporterEmail) return;
+        const last = c.timeline[c.timeline.length - 1];
+        const line = action === "message" ? "The rescue team sent you a message. Open the tracker to read and reply." : last?.text ?? "Your case was updated.";
+        await sendMail({
+          to: c.reporterEmail,
+          subject: `Update on your report ${c.id}`,
+          text: `${line} Track it live: ${origin}/track/${c.id}`,
+          html: mailHtml(`Update on ${c.id}`, [line], { label: "Open the live tracker", url: `${origin}/track/${c.id}` }),
+        });
+      } catch (e) {
+        console.error("reporter email failed:", (e as Error).message);
+      }
     });
     return json({ snapshot: await snapshot(session) });
   } catch (e) {

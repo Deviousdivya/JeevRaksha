@@ -92,8 +92,11 @@ export function publicOverview(cases: Case[], orgs: Org[]) {
 }
 
 function stripPii(c: Case): Case {
-  return { ...c, reporterName: "", reporterContact: "" };
+  return { ...c, reporterName: "", reporterContact: "", reporterEmail: undefined, messages: [] };
 }
+
+/** The reporter key hash is a credential: it never leaves the server in any view. */
+const noSecrets = (c: Case): Case => ({ ...c, reporterKeyHash: undefined });
 
 /**
  * Role-scoped snapshot for the staff console.
@@ -125,7 +128,7 @@ export function snapshotFor(
   }
   const target = session.role === "admin" ? "admin" : `org:${session.orgId}`;
   return {
-    cases,
+    cases: cases.map(noSecrets),
     orgs,
     notifications: all.notifications.filter((n) => n.to === target),
     audit: session.role === "admin" ? all.audit : [],
