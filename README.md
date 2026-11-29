@@ -39,7 +39,7 @@ Both are **the same Next.js codebase deployed as two Vercel projects** that talk
 |---|---|
 | **Citizen reporting** | Photo (auto-downscaled JPEG), description, incident type, species, GPS / address search / map pin, safety acknowledgement. No account needed |
 | **AI triage** | Signal-based scoring -> Critical / High / Medium / Low with reasons and safety advice (`POST /api/triage`) |
-| **Smart assignment** | Ranks approved, available, species-capable NGOs by distance (haversine) with specialist bonus |
+| **Smart assignment** | Ranks approved, available, species-capable NGOs within 60 km by distance, specialism and current workload |
 | **Escalation** | SLA per priority (5/15/30/60 min). Missed or declined -> next-nearest NGO -> after 2 misses, the authorities. Runs lazily on every poll (cheap read first), so it works without a scheduler |
 | **NGO dashboard** | Incoming offers with SLA countdown, accept/decline, assign rescuer + vehicle, route + ETA, advance stages, manage team/vehicles/species, availability toggle |
 | **Vet interface** | Referred patients, diagnosis / treatment / medicines / recovery |
@@ -49,12 +49,40 @@ Both are **the same Next.js codebase deployed as two Vercel projects** that talk
 | **Notifications** | Per-audience, stored in the DB, shown in the console bell |
 | **Trust & safety** | Approved-only matching, duplicate (~150 m / 3 h) and spam heuristics (flag, never block), audit log |
 
+## What makes it different
+
+| Capability | What it does |
+|---|---|
+| **Works offline** | Installable PWA. The report form opens with no signal; a report written offline is stored on the phone and **sent automatically** when the connection returns. A saved-reports banner shows progress. |
+| **Hindi + English** | One tap switches the citizen experience to Hindi (browser language auto-detected). The AI reads reports written in any language and summarises them in English for responders. |
+| **AI vision triage (Claude)** | When `ANTHROPIC_API_KEY` is set, every report (text + photo) gets a second opinion from Claude after dispatch: injuries, urgency, species mismatch, "does this look like a real incident". It can only **raise** urgency, never delay help, and is skipped silently if unavailable. |
+| **Explainable, load-aware dispatch** | Nearest *approved* NGO within 60 km, nudged by species expertise and **current workload**, so one NGO is not buried while another is idle. The timeline states why: "5.2 km away, handles dogs, 2 active cases". Beyond 60 km a case goes straight to the authorities. |
+| **Masked messaging** | Reporter and rescuers chat inside the platform: no phone numbers exchanged. The reporter's private key lives only in their link/device. |
+| **Mass-incident detection** | 3+ open reports within 2 km in 3 hours raise an alert (flood, fire, poisoning, accident) so authorities coordinate one incident, not N tickets. |
+| **Predictive demand & coverage gaps** | Forecasts where rescues are likely in the next 6 hours (recency × time of day × severity) and flags hot areas with no nearby NGO. |
+| **Privacy by design** | Reporter name/phone/email/messages auto-erased 30 days after closure; reporters can erase their own data any time; public views carry no PII. |
+| **Admin go-live checklist & exports** | A real readiness panel computed from the deployment, plus CSV exports (no reporter PII), all audit-logged. |
+
 ## Maps & location
 
 - **Vector basemap** (MapLibre GL + OpenFreeMap "Liberty" style, OpenStreetMap data) with a one-tap **Satellite** switch (Esri imagery), zoom/fullscreen/scale controls, branded pins (pulsing for critical cases), responder badges, popups, and a real **heatmap** of rescue hotspots.
 - **Address search** with autocomplete, **reverse geocoding** (pin → street address, pre-fills the landmark), GPS with an accuracy circle and a draggable pin - all via `/api/geo/*`.
 - **Driving routes & ETA** from a responder to the animal: shown to the NGO ("Show route") and to the citizen on the live tracker ("Help is about 9 min away").
 - Geocoding uses Photon and routing uses the public OSRM server, both through `lib/geocode.ts`, so swapping to Google Maps / Mapbox / a self-hosted router is a one-file change. The public OSRM/Photon servers are fair-use: for production traffic, self-host them or use a paid provider. The addresses and coordinates a user types or picks are sent to these services to resolve them.
+
+## Production notes
+
+**Built in:** server-enforced RBAC with session revocation (disabling a user or changing a password invalidates cookies within seconds), strict CSP and security headers, rate limiting, upload validation, CSRF origin checks, audit log, health endpoint (`/api/health`), error/404 pages, privacy and terms pages, robots/sitemap (console is `noindex`), cookieless analytics, GitHub Actions CI (type-check, tests, both builds, audit), and database migrations that upgrade in place.
+
+**Optional integrations (set as Vercel environment variables, all degrade gracefully):**
+
+| Variable | Enables |
+|---|---|
+| `RESEND_API_KEY` + `MAIL_FROM` | Password reset emails, approval/rejection notices, reporter status emails |
+| `ANTHROPIC_API_KEY` | AI vision triage (Claude) |
+| `RETENTION_DAYS` | Days after closure before reporter PII is erased (default 30, min 7) |
+
+**Before real launch, still on you:** remove the sample data and bootstrap admin (the *Go-live readiness* panel tells you), attach your own domains, have a lawyer review the privacy/terms templates, and decide your emergency-escalation policy. For scale, move geocoding/routing off the public OSM servers, photos to object storage, and live updates to push (SSE/WebSockets).
 
 ## Security & privacy model
 
