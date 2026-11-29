@@ -9,6 +9,8 @@ export interface StaffSession {
   name: string;
   userId: string;
   email: string;
+  /** issued-at (ms); sessions older than the last password change are rejected */
+  iat?: number;
 }
 
 const TTL_MS = 12 * 60 * 60 * 1000;
@@ -25,7 +27,7 @@ function sign(payload: string): string {
 }
 
 export function createToken(s: StaffSession, now = Date.now()): string {
-  const payload = Buffer.from(JSON.stringify({ ...s, exp: now + TTL_MS })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ ...s, iat: now, exp: now + TTL_MS })).toString("base64url");
   return `${payload}.${sign(payload)}`;
 }
 
@@ -42,7 +44,7 @@ export function verifyToken(token: string | undefined, now = Date.now()): StaffS
     if (typeof d.exp !== "number" || d.exp < now) return null;
     if (!["ngo", "vet", "admin"].includes(d.role) || typeof d.orgId !== "string" || typeof d.name !== "string") return null;
     if (typeof d.userId !== "string" || typeof d.email !== "string") return null;
-    return { role: d.role, orgId: d.orgId, name: d.name, userId: d.userId, email: d.email };
+    return { role: d.role, orgId: d.orgId, name: d.name, userId: d.userId, email: d.email, iat: typeof d.iat === "number" ? d.iat : 0 };
   } catch {
     return null;
   }

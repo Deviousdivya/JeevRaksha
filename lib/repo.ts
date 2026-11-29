@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { ensureSchema, persist, pool } from "./db.ts";
 import { runEscalation } from "./engine.ts";
@@ -41,7 +41,12 @@ export async function withState<T>(
         if (!found.has(c.id)) found.set(c.id, c);
       }
     }
-    const before: AppState = { cases: [...found.values()], orgs, notifications: [], audit: [] };
+    // Active-case count per responder, so dispatch can balance workload instead of piling onto the nearest NGO.
+    const loadRows = await client.query(
+      "SELECT org_id, count(*)::int AS n FROM cases WHERE status <> 'closed' AND data->>'accepted'='true' AND org_id IS NOT NULL GROUP BY org_id",
+    );
+    const orgLoad: Record<string, number> = Object.fromEntries(loadRows.rows.map((r) => [r.org_id as string, r.n as number]));
+    const before: AppState = { cases: [...found.values()], orgs, notifications: [], audit: [], load: orgLoad };
     const { state, result } = fn(before);
     await persist(client, before, state);
     await client.query("COMMIT");
@@ -155,7 +160,8 @@ export async function listUsers() {
 
 export async function setUserPassword(id: string, hash: string): Promise<void> {
   await ensureSchema();
-  await pool().query("UPDATE users SET password_hash=$2 WHERE id=$1", [id, hash]);
+  await pool().query("UPDATE users SET password_hash=$2, pw_changed_at=$3 WHERE id=$1", [id, hash, Date.now()]);
+  activeCache.delete(id);
 }
 
 export async function setUserDisabled(id: string, disabled: boolean): Promise<void> {
@@ -239,4 +245,68 @@ export async function registerOrganisation(r: Registration): Promise<{ ok: true;
   } finally {
     client.release();
   }
+}
+
+// ---------------------------------------------------------------- session validity
+
+const activeCache = new Map<string, { ok: boolean; pw: number; until: number }>();
+
+/**
+ * Signed cookies are stateless, so on every staff request we also confirm the account still exists, is not
+ * disabled, and the password has not changed since the session was issued. Cached for a few seconds per instance.
+ */
+export async function isSessionValid(userId: string, iat: number): Promise<boolean> {
+  let hit = activeCache.get(userId);
+  if (!hit || hit.until < Date.now()) {
+    await ensureSchema();
+    const row = (await pool().query("SELECT disabled, pw_changed_at FROM users WHERE id=$1", [userId])).rows[0];
+    hit = { ok: !!row && !row.disabled, pw: row ? Number(row.pw_changed_at) : 0, until: Date.now() + 8000 };
+    if (activeCache.size > 2000) activeCache.clear();
+    activeCache.set(userId, hit);
+  }
+  return hit.ok && iat >= hit.pw;
+}
+
+export function forgetSessionCache(userId: string): void {
+  activeCache.delete(userId);
+}
+
+// ---------------------------------------------------------------- password reset tokens
+
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+export async function createResetToken(userId: string): Promise<string> {
+  await ensureSchema();
+  const token = randomBytes(32).toString("base64url");
+  await pool().query("DELETE FROM password_resets WHERE user_id=$1 OR expires_at < $2", [userId, Date.now()]);
+  await pool().query("INSERT INTO password_resets(token_hash,user_id,expires_at) VALUES($1,$2,$3)", [sha(token), userId, Date.now() + 60 * 60 * 1000]);
+  return token;
+}
+
+/** Atomically consume a reset token; returns the user id when it was valid and unused. */
+export async function consumeResetToken(token: string): Promise<string | null> {
+  await ensureSchema();
+  const r = await pool().query(
+    "UPDATE password_resets SET used=true WHERE token_hash=$1 AND used=false AND expires_at > $2 RETURNING user_id",
+    [sha(token), Date.now()],
+  );
+  return r.rows[0]?.user_id ?? null;
+}
+
+// ---------------------------------------------------------------- privacy: retention
+
+/** Blank reporter PII on cases closed longer than `days` ago. Runs at most once per 6 hours. */
+export async function maybePurgePersonalData(days: number): Promise<number> {
+  await ensureSchema();
+  const nowMin = Math.floor(Date.now() / 60000);
+  const last = (await pool().query("SELECT v FROM schema_meta WHERE k='last_purge'")).rows[0]?.v ?? 0;
+  if (nowMin - last < 360) return 0;
+  await pool().query("INSERT INTO schema_meta(k,v) VALUES('last_purge',$1) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [nowMin]);
+  const cutoff = Date.now() - days * 86_400_000;
+  const r = await pool().query(
+    `UPDATE cases SET data = (data - 'reporterEmail' - 'reporterKeyHash') || jsonb_build_object('reporterName','','reporterContact','','messages','[]'::jsonb)
+     WHERE status='closed' AND (data->>'closedAt')::bigint < $1 AND (data->>'reporterContact' <> '' OR data ? 'reporterEmail' OR jsonb_array_length(COALESCE(data->'messages','[]'::jsonb)) > 0)`,
+    [cutoff],
+  );
+  return r.rowCount ?? 0;
 }

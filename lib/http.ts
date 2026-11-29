@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { isSessionValid } from "./repo.ts";
 import { SESSION_COOKIE, verifyToken, type StaffSession } from "./session.ts";
 
 export function json(data: unknown, status = 200): NextResponse {
@@ -10,7 +11,10 @@ export const fail = (message: string, status = 400) => json({ error: message }, 
 
 export async function getSession(): Promise<StaffSession | null> {
   const jar = await cookies();
-  return verifyToken(jar.get(SESSION_COOKIE)?.value);
+  const s = verifyToken(jar.get(SESSION_COOKIE)?.value);
+  if (!s) return null;
+  // Revocation: a disabled account or a password change invalidates existing cookies within seconds.
+  return (await isSessionValid(s.userId, s.iat ?? 0)) ? s : null;
 }
 
 export function clientIp(req: Request): string {
@@ -55,4 +59,11 @@ export function parseLatLng(v: string | null): { lat: number; lng: number } | nu
   const lat = Number(m[1]);
   const lng = Number(m[2]);
   return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+}
+
+/** Public origin of this deployment, for links in emails. */
+export function originOf(req: Request): string {
+  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? new URL(req.url).host;
+  const proto = req.headers.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
+  return `${proto}://${host}`;
 }
