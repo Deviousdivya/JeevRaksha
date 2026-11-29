@@ -1,40 +1,36 @@
-import { cookies } from "next/headers";
+import { startSession } from "@/lib/authcookie";
 import { rateLimit } from "@/lib/db";
 import { clientIp, fail, json, sameOrigin } from "@/lib/http";
-import { readCodeHash, readOrgs } from "@/lib/repo";
-import { checkCode, createToken, SESSION_COOKIE, SESSION_MAX_AGE_S } from "@/lib/session";
+import { findUserByEmail, readOrgs } from "@/lib/repo";
+import { checkCode } from "@/lib/session";
+
+const DUMMY = "00:00";
 
 export async function POST(req: Request) {
   if (!sameOrigin(req)) return fail("Cross-site request blocked", 403);
-  let b: { orgId?: unknown; code?: unknown };
+  let b: { email?: unknown; password?: unknown };
   try {
     b = await req.json();
   } catch {
     return fail("Invalid JSON");
   }
-  const orgId = typeof b.orgId === "string" ? b.orgId : "";
-  const code = typeof b.code === "string" ? b.code.trim() : "";
-  if (!orgId || !code) return fail("Organisation and access code are required");
-  if (!(await rateLimit(`login:${clientIp(req)}`, 10, 15 * 60 * 1000))) return fail("Too many attempts. Try again in 15 minutes.", 429);
-
-  const stored = await readCodeHash(orgId);
-  const ok = stored ? checkCode(code, stored) : checkCode(code, "00:00"); // keep timing similar for unknown ids
-  if (!stored || !ok) return fail("Invalid organisation or access code", 401);
-
-  let session;
-  if (orgId === "admin") {
-    session = { role: "admin" as const, orgId: "admin", name: "Administrator" };
-  } else {
-    const org = (await readOrgs()).find((o) => o.id === orgId);
-    if (!org || (org.kind !== "ngo" && org.kind !== "vet")) return fail("Invalid organisation or access code", 401);
-    session = { role: org.kind, orgId: org.id, name: org.name };
+  const email = typeof b.email === "string" ? b.email.trim().toLowerCase().slice(0, 200) : "";
+  const password = typeof b.password === "string" ? b.password.slice(0, 200) : "";
+  if (!email || !password) return fail("Email and password are required");
+  if (!(await rateLimit(`login:${clientIp(req)}`, 15, 15 * 60 * 1000)) || !(await rateLimit(`login-acct:${email}`, 8, 15 * 60 * 1000))) {
+    return fail("Too many sign-in attempts. Please wait 15 minutes and try again.", 429);
   }
-  (await cookies()).set(SESSION_COOKIE, createToken(session), {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: SESSION_MAX_AGE_S,
-  });
+  const user = await findUserByEmail(email);
+  const ok = user ? checkCode(password, user.password_hash) : checkCode(password, DUMMY); // keep timing similar
+  if (!user || !ok || user.disabled) return fail("Incorrect email or password", 401);
+
+  let name = user.name;
+  if (user.role !== "admin") {
+    const org = (await readOrgs()).find((o) => o.id === user.org_id);
+    if (!org) return fail("This organisation no longer exists", 401);
+    name = org.name;
+  }
+  const session = { role: user.role, orgId: user.org_id ?? "admin", name, userId: user.id, email: user.email };
+  await startSession(session);
   return json({ session });
 }

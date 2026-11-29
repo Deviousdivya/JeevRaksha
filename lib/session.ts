@@ -3,9 +3,12 @@ import type { Role } from "./types.ts";
 
 export interface StaffSession {
   role: Exclude<Role, "citizen">;
-  /** organisation id; "admin" for the administrator account */
+  /** organisation id; "admin" for administrator accounts */
   orgId: string;
+  /** display name (organisation name, or the administrator's name) */
   name: string;
+  userId: string;
+  email: string;
 }
 
 const TTL_MS = 12 * 60 * 60 * 1000;
@@ -38,7 +41,8 @@ export function verifyToken(token: string | undefined, now = Date.now()): StaffS
     const d = JSON.parse(Buffer.from(payload, "base64url").toString());
     if (typeof d.exp !== "number" || d.exp < now) return null;
     if (!["ngo", "vet", "admin"].includes(d.role) || typeof d.orgId !== "string" || typeof d.name !== "string") return null;
-    return { role: d.role, orgId: d.orgId, name: d.name };
+    if (typeof d.userId !== "string" || typeof d.email !== "string") return null;
+    return { role: d.role, orgId: d.orgId, name: d.name, userId: d.userId, email: d.email };
   } catch {
     return null;
   }
@@ -57,12 +61,20 @@ export function checkCode(code: string, stored: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function newAccessCode(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = randomBytes(10);
+export function newTempPassword(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  const bytes = randomBytes(14);
   let out = "";
-  for (let i = 0; i < 10; i++) out += chars[bytes[i] % chars.length];
-  return `${out.slice(0, 5)}-${out.slice(5)}`;
+  for (let i = 0; i < 14; i++) out += chars[bytes[i] % chars.length];
+  return `${out.slice(0, 5)}-${out.slice(5, 10)}-${out.slice(10)}`;
+}
+
+export const MIN_PASSWORD = 10;
+export function passwordProblem(p: string): string | null {
+  if (p.length < MIN_PASSWORD) return `Password must be at least ${MIN_PASSWORD} characters`;
+  if (p.length > 128) return "Password is too long";
+  if (!/[A-Za-z]/.test(p) || !/[0-9]/.test(p)) return "Password must contain letters and numbers";
+  return null;
 }
 
 export const SESSION_COOKIE = "jr_session";
