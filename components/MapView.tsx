@@ -337,8 +337,18 @@ export default function MapView({
   useEffect(() => {
     const m = map.current;
     if (!m) return;
-    const pts: [number, number][] = markers.map((x) => [x.lng, x.lat]);
+    let pts: [number, number][] = markers.map((x) => [x.lng, x.lat]);
     if (pick) pts.push([pick.lng, pick.lat]);
+    // Robust fit: with enough points, ignore stragglers far from the cluster so one stray pin can't zoom the map out to a continent.
+    if (pts.length >= 5) {
+      const med = (v: number[]) => [...v].sort((p, q) => p - q)[Math.floor(v.length / 2)];
+      const cx = med(pts.map((p) => p[0]));
+      const cy = med(pts.map((p) => p[1]));
+      const dist = (p: [number, number]) => Math.hypot((p[0] - cx) * Math.cos((cy * Math.PI) / 180), p[1] - cy) * 111;
+      const limit = Math.max(60, med(pts.map(dist)) * 4);
+      const kept = pts.filter((p) => dist(p) <= limit);
+      if (kept.length >= 2) pts = kept;
+    }
     if (fitKey !== undefined && pts.length > 1) {
       if (fitted.current === key) return;
       fitted.current = key;
@@ -346,7 +356,7 @@ export default function MapView({
       pts.forEach((p) => b.extend(p));
       m.fitBounds(b, { padding: 60, maxZoom: 15, duration: 600 });
     } else {
-      m.easeTo({ center: [center[1], center[0]], zoom: Math.max(m.getZoom(), zoom), duration: 600 });
+      m.easeTo({ center: [center[1], center[0]], zoom, duration: 600 });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [center[0], center[1], key, markers.length, pickKey]);
