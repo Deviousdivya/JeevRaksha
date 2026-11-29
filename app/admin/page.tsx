@@ -1,6 +1,8 @@
 "use client";
 import { Activity, AlertTriangle, ArrowUpRight, Building2, Check, CheckCircle2, ClipboardList, Clock, FastForward, FlaskConical, KeyRound, Mail, MapPin, Phone, ShieldCheck, Siren, UserPlus, Users, X } from "lucide-react";
 import { useState } from "react";
+import AdminInsights from "@/components/AdminInsights";
+import AdminReadiness from "@/components/AdminReadiness";
 import Guard from "@/components/Guard";
 import Map from "@/components/Map";
 import { useStore } from "@/components/Store";
@@ -172,6 +174,8 @@ function Dashboard() {
         <Stat icon={CheckCircle2} value={st.avgResponseMin ? `${st.avgResponseMin.toFixed(1)}m` : "–"} label="Avg response" tone="blue" />
       </section>
 
+      <AdminReadiness />
+
       <section>
         <SectionTitle count={applications.length}>Organisation applications</SectionTitle>
         {applications.length === 0 ? (
@@ -180,6 +184,8 @@ function Dashboard() {
           <div className="space-y-3">{applications.map((o) => <Application key={o.id} o={o} onAct={run} />)}</div>
         )}
       </section>
+
+      <AdminInsights state={state} now={now} />
 
       <section className="grid items-start gap-6 lg:grid-cols-[1.8fr_1fr]">
         <div>
