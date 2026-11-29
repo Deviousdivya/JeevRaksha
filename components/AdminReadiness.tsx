@@ -60,7 +60,7 @@ export default function AdminReadiness() {
           <p className="mb-3 text-xs text-ink-500">CSV downloads for reporting and backup. Case exports contain no reporter personal data. Every export is recorded in the audit log.</p>
           <div className="flex flex-wrap gap-2">
             {(["cases", "orgs", "audit"] as const).map((k) => (
-              <a key={k} href={`/api/console/export?type=${k}`} className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold capitalize text-ink-700 shadow-sm hover:bg-slate-50">{k}.csv</a>
+              <a key={k} href={`/api/console/export?type=${k}`} className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-ink-700 shadow-sm hover:bg-slate-50">{k}.csv</a>
             ))}
           </div>
         </Card>
