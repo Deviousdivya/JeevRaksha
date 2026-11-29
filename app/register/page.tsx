@@ -8,7 +8,7 @@ import PlaceSearch from "@/components/PlaceSearch";
 import { useStore } from "@/components/Store";
 import TagInput from "@/components/TagInput";
 import { Alert, Btn, Card, Loading } from "@/components/ui";
-import { CITY_CENTER } from "@/lib/seed";
+import { INDIA_CENTER } from "@/lib/seed";
 
 const SPECIES = ["dog", "cat", "cow", "buffalo", "horse", "bird", "monkey", "snake", "wildlife", "other"];
 
@@ -151,7 +151,7 @@ export default function Register() {
           <Section n={4} title="Base location" sub="Cases are matched to the nearest verified responder, so this must be accurate">
             <div className="space-y-3">
               <PlaceSearch near={pos ?? undefined} placeholder="Search your address or area…" onSelect={(p) => { setPos({ lat: p.lat, lng: p.lng }); }} />
-              <Map center={pos ? [pos.lat, pos.lng] : CITY_CENTER} zoom={pos ? 15 : 11} height={300} pick={pos} onPick={(lat, lng) => setPos({ lat, lng })} />
+              <Map center={pos ? [pos.lat, pos.lng] : INDIA_CENTER} zoom={pos ? 15 : 4} height={300} pick={pos} onPick={(lat, lng) => setPos({ lat, lng })} />
               <div className="flex items-start gap-2 text-sm">
                 <MapPin className={`mt-0.5 h-4 w-4 shrink-0 ${pos ? "text-leaf-700" : "text-slate-400"}`} />
                 <span className={pos ? "font-mono text-xs text-ink-700" : "text-ink-500"}>{pos ? `${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}` : "Search or tap the map to pin your base."}</span>
