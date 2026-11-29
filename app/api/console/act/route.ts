@@ -4,24 +4,38 @@ import {
   advanceCase,
   assignResources,
   declineCase,
+  rejectOrg,
   runEscalation,
   setOrgAvailable,
   setOrgVerified,
+  updateOrgProfile,
 } from "@/lib/engine";
-import { resetAll, pool } from "@/lib/db";
+import { pool, removeDemoData } from "@/lib/db";
 import { fail, getSession, isValidId, json, sameOrigin } from "@/lib/http";
-import { readAll, withState, writeCodeHash } from "@/lib/repo";
-import { hashCode, newAccessCode, type StaffSession } from "@/lib/session";
+import { createAdminUser, findUserById, readAll, setUserDisabled, setUserPassword, withState } from "@/lib/repo";
+import { hashCode, newTempPassword, passwordProblem, type StaffSession } from "@/lib/session";
 import { SLA_MINUTES } from "@/lib/triage";
 import type { Case, Outcome, Treatment } from "@/lib/types";
 import { snapshotFor } from "@/lib/views";
 
 const ngoStages: Case["status"][] = ["assigned", "rescue", "recovery", "shelter"];
 const RECOVERY: Treatment["recovery"][] = ["critical", "stable", "improving", "recovered"];
+const SPECIES = ["dog", "cat", "cow", "buffalo", "horse", "bird", "monkey", "snake", "wildlife", "other", "all"];
 const s = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+const strList = (v: unknown, maxItems: number, maxLen: number) =>
+  Array.isArray(v) ? v.map((x) => s(x, maxLen)).filter(Boolean).slice(0, maxItems) : [];
 const slaFor = (c: { priority: keyof typeof SLA_MINUTES }) => SLA_MINUTES[c.priority];
 
 type Body = Record<string, unknown> & { action?: string };
+
+class HttpError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
 
 async function snapshot(session: StaffSession) {
   const all = await readAll({ target: session.role === "admin" ? "admin" : `org:${session.orgId}`, includeAudit: session.role === "admin" });
@@ -29,8 +43,8 @@ async function snapshot(session: StaffSession) {
 }
 
 /**
- * All staff mutations go through here. The session decides who you are and the case row decides what you may touch -
- * nothing the client sends (names, org ids) is trusted for authorisation.
+ * All staff mutations go through here. The session decides who you are and the case/org row decides what you may
+ * touch - nothing the client sends (names, org ids) is trusted for authorisation.
  */
 export async function POST(req: Request) {
   if (!sameOrigin(req)) return fail("Cross-site request blocked", 403);
@@ -46,51 +60,96 @@ export async function POST(req: Request) {
   const now = Date.now();
   let extra: Record<string, unknown> = {};
 
-  // ---- organisation-level actions ----
-  if (action === "markRead") {
-    const target = session.role === "admin" ? "admin" : `org:${session.orgId}`;
-    await pool().query("UPDATE notifications SET data = jsonb_set(data,'{read}','true') WHERE to_key=$1", [target]);
-    return json({ snapshot: await snapshot(session) });
-  }
-  if (action === "availability") {
-    if (session.role === "admin") return fail("Forbidden", 403);
-    await withState({}, (st) => ({ state: setOrgAvailable(st, session.orgId, b.available === true, now), result: null }));
-    return json({ snapshot: await snapshot(session) });
-  }
-  if (action === "verify" || action === "revoke" || action === "resetCode" || action === "fastForward" || action === "resetDemo") {
-    if (session.role !== "admin") return fail("Admin only", 403);
-    if (action === "verify" || action === "revoke" || action === "resetCode") {
-      const orgId = s(b.orgId, 40);
-      if (!isValidId(orgId)) return fail("Invalid organisation");
-      if (action === "resetCode") {
-        const known = (await readAll({ target: "x", includeAudit: false })).orgs.find((o) => o.id === orgId);
-        if (!known || (known.kind !== "ngo" && known.kind !== "vet")) return fail("That organisation has no console login");
-        const code = newAccessCode();
-        await writeCodeHash(orgId, hashCode(code));
-        extra = { newCode: code, orgName: known.name };
-      } else {
-        await withState({}, (st) => ({ state: setOrgVerified(st, orgId, action === "verify", "Admin", now), result: null }));
-      }
-    } else if (action === "fastForward") {
-      await withState({ openReported: true }, (st) => ({ state: runEscalation(st, now + 10 * 60_000, slaFor), result: null }));
-    } else {
-      await resetAll();
-    }
-    return json({ snapshot: await snapshot(session), ...extra });
-  }
-
-  // ---- case-level actions ----
-  const caseId = s(b.caseId, 40);
-  if (!isValidId(caseId)) return fail("Invalid case");
-  const denied = () => fail("You are not allowed to do that on this case", 403);
-
   try {
+    // ---------------- organisation / account level ----------------
+    if (action === "markRead") {
+      const target = session.role === "admin" ? "admin" : `org:${session.orgId}`;
+      await pool().query("UPDATE notifications SET data = jsonb_set(data,'{read}','true') WHERE to_key=$1", [target]);
+      return json({ snapshot: await snapshot(session) });
+    }
+
+    if (action === "availability") {
+      if (session.role === "admin") throw new HttpError("denied", 403);
+      await withState({}, (st) => ({ state: setOrgAvailable(st, session.orgId, b.available === true, now), result: null }));
+      return json({ snapshot: await snapshot(session) });
+    }
+
+    if (action === "updateProfile") {
+      if (session.role === "admin") throw new HttpError("denied", 403);
+      const species = strList(b.species, 12, 20).filter((x) => SPECIES.includes(x));
+      const rescuers = strList(b.rescuers, 25, 60);
+      const vehicles = strList(b.vehicles, 25, 80);
+      if (session.role === "ngo" && rescuers.length === 0) throw new HttpError("An NGO needs at least one rescuer", 400);
+      await withState({}, (st) => ({
+        state: updateOrgProfile(
+          st,
+          session.orgId,
+          session.role === "ngo" ? { species: species.length ? species : ["all"], rescuers, vehicles, phone: s(b.phone, 20) } : { phone: s(b.phone, 20) },
+          session.name,
+          now,
+        ),
+        result: null,
+      }));
+      return json({ snapshot: await snapshot(session) });
+    }
+
+    const adminOnly = ["approve", "reject", "revoke", "fastForward", "removeDemo", "addAdmin", "resetPassword", "disableUser"];
+    if (adminOnly.includes(String(action))) {
+      if (session.role !== "admin") throw new HttpError("Admin only", 403);
+
+      if (action === "approve" || action === "reject" || action === "revoke") {
+        const orgId = s(b.orgId, 40);
+        if (!isValidId(orgId)) throw new HttpError("Invalid organisation", 400);
+        const note = s(b.note, 300);
+        if (action === "reject" && note.length < 3) throw new HttpError("Please give the applicant a short reason", 400);
+        await withState({}, (st) => {
+          if (!st.orgs.some((o) => o.id === orgId)) throw new HttpError("Organisation not found", 404);
+          return {
+            state: action === "reject" ? rejectOrg(st, orgId, note, session.email, now) : setOrgVerified(st, orgId, action === "approve", session.email, now, note),
+            result: null,
+          };
+        });
+      } else if (action === "fastForward") {
+        await withState({ openReported: true }, (st) => ({ state: runEscalation(st, now + 10 * 60_000, slaFor), result: null }));
+      } else if (action === "removeDemo") {
+        extra = { removed: await removeDemoData() };
+      } else if (action === "addAdmin") {
+        const email = s(b.email, 200).toLowerCase();
+        const name = s(b.name, 80);
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new HttpError("Enter a valid email", 400);
+        if (name.length < 2) throw new HttpError("Name is required", 400);
+        const temp = newTempPassword();
+        const r = await createAdminUser(email, name, hashCode(temp));
+        if (!r.ok) throw new HttpError(r.error ?? "Could not create user", 409);
+        extra = { tempPassword: temp, email };
+      } else if (action === "resetPassword" || action === "disableUser") {
+        const userId = s(b.userId, 40);
+        const target = isValidId(userId) ? await findUserById(userId) : null;
+        if (!target) throw new HttpError("User not found", 404);
+        if (action === "resetPassword") {
+          const temp = newTempPassword();
+          await setUserPassword(target.id, hashCode(temp));
+          extra = { tempPassword: temp, email: target.email };
+        } else {
+          if (target.id === session.userId) throw new HttpError("You cannot disable your own account", 400);
+          await setUserDisabled(target.id, b.disabled !== false);
+        }
+      }
+      return json({ snapshot: await snapshot(session), ...extra });
+    }
+
+    // ---------------- case level ----------------
+    const caseId = s(b.caseId, 40);
+    if (!isValidId(caseId)) throw new HttpError("Invalid case", 400);
+
     await withState({ caseIds: [caseId] }, (st) => {
       const c = st.cases.find((x) => x.id === caseId);
       if (!c) throw new HttpError("Case not found", 404);
       const isNgo = session.role === "ngo" && c.orgId === session.orgId;
       const isVet = session.role === "vet" && c.vetId === session.orgId;
       const isAdmin = session.role === "admin";
+      const me = st.orgs.find((o) => o.id === session.orgId);
+      if ((isNgo || isVet) && me && !me.verified) throw new HttpError("Your organisation is awaiting verification", 403);
       let next = st;
 
       switch (action) {
@@ -132,15 +191,9 @@ export async function POST(req: Request) {
       }
       return { state: next, result: null };
     });
+    return json({ snapshot: await snapshot(session) });
   } catch (e) {
-    if (e instanceof HttpError) return e.status === 403 ? denied() : fail(e.message, e.status);
+    if (e instanceof HttpError) return e.status === 403 && e.message === "denied" ? fail("You are not allowed to do that on this case", 403) : fail(e.message, e.status);
     throw e;
-  }
-  return json({ snapshot: await snapshot(session) });
-}
-
-class HttpError extends Error {
-  constructor(message: string, public status: number) {
-    super(message);
   }
 }

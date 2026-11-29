@@ -279,12 +279,35 @@ export function addTreatment(
   return audit(n, vet.name, "treatment.add", caseId, now);
 }
 
-export function setOrgVerified(s: AppState, orgId: string, verified: boolean, actor: string, now: number): AppState {
+export function setOrgVerified(s: AppState, orgId: string, verified: boolean, actor: string, now: number, note = ""): AppState {
   const org = s.orgs.find((o) => o.id === orgId);
   if (!org) return s;
-  let n: AppState = { ...s, orgs: s.orgs.map((o) => (o.id === orgId ? { ...o, verified } : o)) };
-  n = notify(n, `org:${orgId}`, "", verified ? "Your organisation has been verified." : "Your verification was revoked.", now);
-  return audit(n, actor, verified ? "org.verify" : "org.revoke", org.name, now);
+  let n: AppState = { ...s, orgs: s.orgs.map((o) => (o.id === orgId ? { ...o, verified, rejected: false, reviewNote: note || o.reviewNote } : o)) };
+  n = notify(n, `org:${orgId}`, "", verified ? "Your organisation has been approved. You can now receive cases." : "Your verification was revoked.", now);
+  return audit(n, actor, verified ? "org.approve" : "org.revoke", org.name, now);
+}
+
+export function rejectOrg(s: AppState, orgId: string, note: string, actor: string, now: number): AppState {
+  const org = s.orgs.find((o) => o.id === orgId);
+  if (!org) return s;
+  let n: AppState = { ...s, orgs: s.orgs.map((o) => (o.id === orgId ? { ...o, verified: false, rejected: true, reviewNote: note } : o)) };
+  n = notify(n, `org:${orgId}`, "", `Your application was not approved${note ? ": " + note : "."}`, now);
+  return audit(n, actor, "org.reject", `${org.name}${note ? " - " + note : ""}`, now);
+}
+
+export interface OrgProfileUpdate {
+  rescuers?: string[];
+  vehicles?: string[];
+  species?: string[];
+  phone?: string;
+  address?: string;
+}
+
+export function updateOrgProfile(s: AppState, orgId: string, p: OrgProfileUpdate, actor: string, now: number): AppState {
+  const org = s.orgs.find((o) => o.id === orgId);
+  if (!org) return s;
+  const n: AppState = { ...s, orgs: s.orgs.map((o) => (o.id === orgId ? { ...o, ...p } : o)) };
+  return audit(n, actor, "org.profile", org.name, now);
 }
 
 export function setOrgAvailable(s: AppState, orgId: string, available: boolean, now: number): AppState {
