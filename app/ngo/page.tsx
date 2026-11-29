@@ -1,5 +1,6 @@
 "use client";
-import { Activity, CheckCircle2, Clock, Compass, Inbox, MapPinned, Save, Siren, Truck, Users } from "lucide-react";
+import { Activity, CheckCircle2, Clock, Compass, Inbox, MapPinned, MessageCircle, Save, Siren, Truck, Users } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import Guard from "@/components/Guard";
 import Map from "@/components/Map";
@@ -59,6 +60,7 @@ function ActiveCase({ c, org, onRoute, selected }: { c: Case; org: Org; onRoute:
           </>
         )}
         {c.status === "treatment" && <span className="text-sm text-ink-500">With veterinarian - awaiting diagnosis and recovery.</span>}
+        <Link href={`/track/${c.id}`} className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-semibold text-ink-700 hover:bg-slate-200"><MessageCircle className="h-3.5 w-3.5" /> Messages{(c.messages?.length ?? 0) > 0 ? ` (${c.messages!.length})` : ""}</Link>
         {(c.status === "assigned" || c.status === "rescue") && (
           <Btn variant="soft" onClick={onRoute}><Compass className="h-4 w-4" /> {selected ? "Hide route" : "Show route"}</Btn>
         )}
