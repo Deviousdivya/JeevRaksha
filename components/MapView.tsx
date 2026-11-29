@@ -265,6 +265,8 @@ export default function MapView({
     m.on("style.load", syncOverlays);
     m.on("load", () => {
       syncOverlays();
+      // Some GPUs / compositors only present the first frame after the next repaint; request one once settled.
+      m.once("idle", () => m.triggerRepaint());
     });
     m.on("click", (e) => latest.current.onPick?.(e.lngLat.lat, e.lngLat.lng));
     const ro = new ResizeObserver(() => m.resize());
