@@ -147,10 +147,10 @@ export default function Report() {
         body: JSON.stringify({ species, type, description, photo, lat: pos.lat, lng: pos.lng, landmark, name, contact: contact.trim(), safetyAck: true }),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) return problem(j.error ?? "Could not send the report. Please try again.");
+      if (!r.ok) return problem(`${j.error ?? "Could not send the report. Please try again."} (code ${r.status})`);
       setDone({ id: j.id, preview });
     } catch {
-      problem("Network error. Please check your connection and try again.");
+      problem("Could not reach the server. Please check your connection and try again.");
     } finally {
       setBusy(false);
     }
