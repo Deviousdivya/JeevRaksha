@@ -51,13 +51,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(!staffSite);
   const [now, setNow] = useState(() => Date.now());
   const busy = useRef(false);
+  /** Polling pauses while signed out (a 401) and resumes after login/registration. */
+  const polling = useRef(true);
 
   const refresh = useCallback(async () => {
-    if (!staffSite || busy.current || document.hidden) return;
+    if (!staffSite || busy.current || document.hidden || !polling.current) return;
     busy.current = true;
     try {
       const r = await fetch("/api/console/state", { cache: "no-store" });
       if (r.status === 401) {
+        polling.current = false;
         setSession(null);
         setState(EMPTY);
       } else if (r.ok) {
@@ -93,6 +96,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const act = useCallback(async (body: Record<string, unknown>): Promise<ActResult> => {
     const r = await post("/api/console/act", body);
     if (r.status === 401) {
+      polling.current = false;
       setSession(null);
       setState(EMPTY);
     }
@@ -104,6 +108,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (payload: Record<string, unknown>) => {
       const r = await post("/api/auth/register", payload);
       if (!r.ok) return String(r.json.error ?? "Registration failed");
+      polling.current = true;
       setSession(r.json.session as StaffSession);
       await refresh();
       return null;
@@ -115,6 +120,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (email: string, password: string) => {
       const r = await post("/api/auth/login", { email, password });
       if (!r.ok) return String(r.json.error ?? "Sign-in failed");
+      polling.current = true;
       setSession(r.json.session as StaffSession);
       await refresh();
       return null;
