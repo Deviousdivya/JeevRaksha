@@ -20,7 +20,9 @@ interface Ctx {
   now: number;
   session: StaffSession | null;
   act: (body: Record<string, unknown>) => Promise<ActResult>;
-  login: (orgId: string, code: string) => Promise<string | null>;
+  login: (email: string, password: string) => Promise<string | null>;
+  register: (payload: Record<string, unknown>) => Promise<string | null>;
+  refresh: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -98,9 +100,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return { ok: r.ok, error: r.ok ? undefined : String(r.json.error ?? "Something went wrong"), data: r.json };
   }, []);
 
+  const register = useCallback(
+    async (payload: Record<string, unknown>) => {
+      const r = await post("/api/auth/register", payload);
+      if (!r.ok) return String(r.json.error ?? "Registration failed");
+      setSession(r.json.session as StaffSession);
+      await refresh();
+      return null;
+    },
+    [refresh],
+  );
+
   const login = useCallback(
-    async (orgId: string, code: string) => {
-      const r = await post("/api/auth/login", { orgId, code });
+    async (email: string, password: string) => {
+      const r = await post("/api/auth/login", { email, password });
       if (!r.ok) return String(r.json.error ?? "Sign-in failed");
       setSession(r.json.session as StaffSession);
       await refresh();
@@ -115,6 +128,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setState(EMPTY);
   }, []);
 
-  const value = useMemo(() => ({ state, ready, now, session, act, login, logout }), [state, ready, now, session, act, login, logout]);
+  const value = useMemo(
+    () => ({ state, ready, now, session, act, login, register, refresh, logout }),
+    [state, ready, now, session, act, login, register, refresh, logout],
+  );
   return <StoreCtx.Provider value={value}>{children}</StoreCtx.Provider>;
 }
