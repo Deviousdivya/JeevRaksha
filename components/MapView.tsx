@@ -1,6 +1,6 @@
 "use client";
 import * as maplibregl from "maplibre-gl";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface MapMarker {
   lat: number;
@@ -81,13 +81,22 @@ function circlePolygon(lat: number, lng: number, meters: number): GeoJSON.Featur
   return { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [pts] } };
 }
 
+const svg = (inner: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+const ICONS: Record<string, string> = {
+  paw: svg(`<circle cx="11" cy="4" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="20" cy="16" r="2"/><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"/>`),
+  vet: svg(`<path d="M11 2v2"/><path d="M5 2v2"/><path d="M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1"/><path d="M8 15a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/>`),
+  home: svg(`<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`),
+  gov: svg(`<line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/>`),
+};
+
 function pinElement(m: MapMarker): HTMLElement {
   const el = document.createElement("div");
   const org = (m.kind ?? (m.square ? "org" : "case")) === "org";
   if (org) {
     el.className = "jr-org";
     el.style.borderColor = m.color;
-    el.textContent = m.icon ?? "🐾";
+    el.style.color = m.color;
+    el.innerHTML = ICONS[m.icon ?? "paw"] ?? ICONS.paw;
   } else {
     el.className = "jr-pin";
     el.innerHTML = `<svg width="30" height="40" viewBox="0 0 30 40" aria-hidden="true"><ellipse cx="15" cy="37" rx="6" ry="2.2" fill="rgba(0,0,0,.25)"/><path d="M15 36C15 36 28 24 28 14a13 13 0 0 0-26 0c0 10 13 22 13 22Z" fill="${m.color}" stroke="#fff" stroke-width="2"/><circle cx="15" cy="14" r="5" fill="#fff"/></svg>`;
@@ -163,6 +172,7 @@ export default function MapView({
   fitKey,
 }: Props) {
   const box = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false);
   const map = useRef<maplibregl.Map | null>(null);
   const pins = useRef<maplibregl.Marker[]>([]);
   const pickPin = useRef<maplibregl.Marker | null>(null);
@@ -225,14 +235,21 @@ export default function MapView({
   useEffect(() => {
     if (!box.current) return;
     let style: "map" | "satellite" = "map";
-    const m = new maplibregl.Map({
-      container: box.current,
-      style: STREETS,
-      center: [center[1], center[0]],
-      zoom,
-      attributionControl: { compact: true },
-      cooperativeGestures: true,
-    });
+    let m: maplibregl.Map;
+    try {
+      m = new maplibregl.Map({
+        container: box.current,
+        style: STREETS,
+        center: [center[1], center[0]],
+        zoom,
+        attributionControl: { compact: true },
+        cooperativeGestures: true,
+      });
+    } catch {
+      // WebGL2 unavailable (hardware acceleration off, remote desktop, blocklisted GPU): degrade instead of crashing the page.
+      setFailed(true);
+      return;
+    }
     map.current = m;
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.addControl(new maplibregl.FullscreenControl(), "top-right");
@@ -367,6 +384,20 @@ export default function MapView({
     return () => ctl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rk]);
+
+  if (failed) {
+    return (
+      <div style={{ height }} className="grid w-full place-items-center rounded-xl border border-slate-200 bg-slate-50 p-6 text-center shadow-sm">
+        <div className="max-w-sm text-sm text-slate-600">
+          <p className="font-semibold text-slate-800">Interactive map unavailable</p>
+          <p className="mt-1">Your browser has WebGL turned off, so the map cannot be drawn. Everything else still works. Use the search box or your current location instead.</p>
+          <a className="mt-2 inline-block font-semibold text-leaf-700 underline" target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${center[0]}&mlon=${center[1]}#map=15/${center[0]}/${center[1]}`}>
+            Open this area in OpenStreetMap
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   return <div ref={box} style={{ height }} className="relative z-0 w-full overflow-hidden rounded-xl border border-slate-200 shadow-sm" role="application" aria-label="Interactive map" />;
 }
