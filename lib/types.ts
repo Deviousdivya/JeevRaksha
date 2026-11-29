@@ -18,6 +18,16 @@ export interface Org {
   rescuers: string[];
   vehicles: string[];
   registration: string;
+  /** set when an admin rejects the application (verified stays false) */
+  rejected?: boolean;
+  reviewNote?: string;
+  contactName?: string;
+  email?: string;
+  phone?: string;
+  address?: string;
+  createdAt?: number;
+  /** sample organisation shipped with the demo dataset */
+  demo?: boolean;
 }
 
 export interface TimelineEvent {
@@ -71,6 +81,8 @@ export interface Case {
   treatments: Treatment[];
   firstResponseAt?: number;
   closedAt?: number;
+  /** part of the sample dataset */
+  demo?: boolean;
 }
 
 export interface Notification {

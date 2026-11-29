@@ -1,4 +1,6 @@
 import { Pool, type PoolClient } from "pg";
+import { rankResponders } from "./assign.ts";
+import { DEMO_PASSWORD, demoEmail } from "./demo.ts";
 import { buildSeed } from "./seed.ts";
 import { hashCode } from "./session.ts";
 import type { AppState, Case } from "./types.ts";
@@ -9,14 +11,39 @@ export function pool(): Pool {
   if (!g.__jrPool) {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error("DATABASE_URL is not configured");
-    g.__jrPool = new Pool({ connectionString: url, max: 4, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
+    const p = new Pool({
+      connectionString: url,
+      max: 5,
+      idleTimeoutMillis: 10_000,
+      connectionTimeoutMillis: 10_000,
+      query_timeout: 20_000,
+      keepAlive: true,
+    });
+    // Neon drops idle/suspended connections. Without this handler the 'error' event is unhandled and
+    // crashes the function instance, failing whatever request happens to be in flight.
+    p.on("error", (e) => console.error("pg pool idle client error:", e.message));
+    g.__jrPool = p;
   }
   return g.__jrPool;
 }
 
+const SCHEMA_VERSION = 2;
+
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS schema_meta (k text PRIMARY KEY, v int NOT NULL);
 CREATE TABLE IF NOT EXISTS orgs (id text PRIMARY KEY, data jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS org_auth (org_id text PRIMARY KEY, code_hash text NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+  id text PRIMARY KEY,
+  email text UNIQUE NOT NULL,
+  password_hash text NOT NULL,
+  role text NOT NULL,
+  org_id text,
+  name text NOT NULL,
+  disabled boolean NOT NULL DEFAULT false,
+  created_at bigint NOT NULL
+);
+CREATE INDEX IF NOT EXISTS users_org_idx ON users(org_id);
 CREATE TABLE IF NOT EXISTS cases (
   id text PRIMARY KEY,
   animal_id text UNIQUE NOT NULL,
@@ -40,60 +67,43 @@ CREATE INDEX IF NOT EXISTS audit_at_idx ON audit(at DESC);
 CREATE TABLE IF NOT EXISTS rate_limits (key text PRIMARY KEY, count int NOT NULL, reset_at bigint NOT NULL);
 `;
 
-function seedCodes(): { staff: string; admin: string } {
-  const staff = process.env.STAFF_CODE;
-  const admin = process.env.ADMIN_CODE;
-  if (staff && admin) return { staff, admin };
-  if (process.env.NODE_ENV === "production") throw new Error("STAFF_CODE and ADMIN_CODE must be configured");
-  return { staff: staff ?? "staff-demo", admin: admin ?? "admin-demo" };
-}
-
-/** Insert or update only the cases/notifications/audit/orgs that differ between `before` and `after`. */
+/** Insert or update only the rows that differ between `before` and `after`, using few round trips. */
 export async function persist(client: PoolClient, before: AppState, after: AppState): Promise<void> {
   const prevCase = new Map(before.cases.map((c) => [c.id, c]));
   for (const c of after.cases) {
-    if (prevCase.get(c.id) === c) continue;
-    await upsertCase(client, c);
+    if (prevCase.get(c.id) !== c) await upsertCase(client, c);
   }
   const prevOrg = new Map(before.orgs.map((o) => [o.id, o]));
   for (const o of after.orgs) {
     if (prevOrg.get(o.id) === o) continue;
-    await client.query(
-      "INSERT INTO orgs(id,data) VALUES($1,$2) ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data",
-      [o.id, JSON.stringify(o)],
-    );
+    await client.query("INSERT INTO orgs(id,data) VALUES($1,$2) ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data", [o.id, JSON.stringify(o)]);
   }
   const seenN = new Set(before.notifications.map((n) => n.id));
-  for (const n of after.notifications) {
-    if (seenN.has(n.id)) {
-      continue;
-    }
+  const newN = after.notifications.filter((n) => !seenN.has(n.id));
+  if (newN.length) {
     await client.query(
-      "INSERT INTO notifications(id,at,to_key,case_id,data) VALUES($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING",
-      [n.id, n.at, n.to, n.caseId, JSON.stringify(n)],
+      `INSERT INTO notifications(id,at,to_key,case_id,data)
+       SELECT id, at, to_key, NULLIF(case_id,''), data::jsonb FROM unnest($1::text[],$2::bigint[],$3::text[],$4::text[],$5::text[]) AS t(id,at,to_key,case_id,data)
+       ON CONFLICT (id) DO NOTHING`,
+      [newN.map((n) => n.id), newN.map((n) => n.at), newN.map((n) => n.to), newN.map((n) => n.caseId ?? ""), newN.map((n) => JSON.stringify(n))],
     );
   }
   const seenA = new Set(before.audit.map((a) => a.id));
-  for (const a of after.audit) {
-    if (seenA.has(a.id)) continue;
-    await client.query("INSERT INTO audit(id,at,data) VALUES($1,$2,$3) ON CONFLICT (id) DO NOTHING", [a.id, a.at, JSON.stringify(a)]);
-  }
-  // read-state changes to existing notifications
-  for (const n of after.notifications) {
-    const old = before.notifications.find((x) => x.id === n.id);
-    if (old && old !== n && old.read !== n.read) {
-      await client.query("UPDATE notifications SET data=$2 WHERE id=$1", [n.id, JSON.stringify(n)]);
-    }
+  const newA = after.audit.filter((a) => !seenA.has(a.id));
+  if (newA.length) {
+    await client.query(
+      `INSERT INTO audit(id,at,data)
+       SELECT id, at, data::jsonb FROM unnest($1::text[],$2::bigint[],$3::text[]) AS t(id,at,data)
+       ON CONFLICT (id) DO NOTHING`,
+      [newA.map((a) => a.id), newA.map((a) => a.at), newA.map((a) => JSON.stringify(a))],
+    );
   }
 }
 
 async function upsertCase(client: PoolClient, c: Case): Promise<void> {
   let data = c;
   if (c.photo?.startsWith("data:")) {
-    await client.query(
-      "INSERT INTO photos(case_id,data_url) VALUES($1,$2) ON CONFLICT (case_id) DO UPDATE SET data_url=EXCLUDED.data_url",
-      [c.id, c.photo],
-    );
+    await client.query("INSERT INTO photos(case_id,data_url) VALUES($1,$2) ON CONFLICT (case_id) DO UPDATE SET data_url=EXCLUDED.data_url", [c.id, c.photo]);
     data = { ...c, photo: `/api/photos/${c.id}` };
   }
   const last = data.timeline.length ? data.timeline[data.timeline.length - 1].at : data.createdAt;
@@ -106,26 +116,65 @@ async function upsertCase(client: PoolClient, c: Case): Promise<void> {
   );
 }
 
-async function seed(client: PoolClient): Promise<void> {
+async function insertUser(client: PoolClient, u: { id: string; email: string; password: string; role: string; orgId: string | null; name: string }) {
+  await client.query(
+    "INSERT INTO users(id,email,password_hash,role,org_id,name,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (email) DO NOTHING",
+    [u.id, u.email.toLowerCase(), hashCode(u.password), u.role, u.orgId, u.name, Date.now()],
+  );
+}
+
+async function seedDemo(client: PoolClient): Promise<void> {
   const state = buildSeed(Date.now());
   await persist(client, { cases: [], orgs: [], notifications: [], audit: [] }, state);
-  const codes = seedCodes();
-  for (const o of state.orgs) {
+  await createDemoUsers(client, state.orgs.map((o) => ({ id: o.id, kind: o.kind, name: o.name })));
+}
+
+async function createDemoUsers(client: PoolClient, orgs: { id: string; kind: string; name: string }[]) {
+  for (const o of orgs) {
     if (o.kind === "ngo" || o.kind === "vet") {
-      await client.query("INSERT INTO org_auth(org_id,code_hash) VALUES($1,$2) ON CONFLICT (org_id) DO NOTHING", [o.id, hashCode(codes.staff)]);
+      await insertUser(client, { id: `u_${o.id}`, email: demoEmail(o.id), password: DEMO_PASSWORD, role: o.kind, orgId: o.id, name: o.name });
     }
   }
-  await client.query("INSERT INTO org_auth(org_id,code_hash) VALUES('admin',$1) ON CONFLICT (org_id) DO NOTHING", [hashCode(codes.admin)]);
+}
+
+function adminCredentials(): { email: string; password: string } {
+  const email = process.env.ADMIN_EMAIL;
+  const password = process.env.ADMIN_PASSWORD;
+  if (email && password) return { email, password };
+  if (process.env.NODE_ENV === "production") throw new Error("ADMIN_EMAIL and ADMIN_PASSWORD must be configured");
+  return { email: email ?? "admin@jeevraksha.example", password: password ?? "admin-dev-password1" };
 }
 
 async function init(): Promise<void> {
   const client = await pool().connect();
   try {
+    // Fast path: already migrated (one cheap query instead of a dozen DDL statements per cold start).
+    const meta = (await client.query("SELECT to_regclass('public.schema_meta') AS t")).rows[0].t;
+    if (meta) {
+      const v = (await client.query("SELECT v FROM schema_meta WHERE k='version'")).rows[0]?.v ?? 0;
+      if (v >= SCHEMA_VERSION) return;
+    }
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(727001)");
     await client.query(SCHEMA);
-    const { rows } = await client.query("SELECT count(*)::int AS n FROM orgs");
-    if (rows[0].n === 0) await seed(client);
+    const v = (await client.query("SELECT v FROM schema_meta WHERE k='version'")).rows[0]?.v ?? 0;
+    if (v < SCHEMA_VERSION) {
+      const orgs = (await client.query("SELECT data FROM orgs")).rows.map((r) => r.data);
+      if (orgs.length === 0) {
+        await seedDemo(client);
+      } else {
+        // Upgrade an existing database: the organisations created so far are the sample network.
+        await client.query(`UPDATE orgs SET data = data || '{"demo":true}'::jsonb`);
+        await client.query(`UPDATE cases SET data = data || '{"demo":true}'::jsonb`);
+        await createDemoUsers(client, orgs);
+      }
+      const admins = (await client.query("SELECT 1 FROM users WHERE role='admin' LIMIT 1")).rows.length;
+      if (!admins) {
+        const a = adminCredentials();
+        await insertUser(client, { id: "u_admin", email: a.email, password: a.password, role: "admin", orgId: "admin", name: "Administrator" });
+      }
+      await client.query("INSERT INTO schema_meta(k,v) VALUES('version',$1) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [SCHEMA_VERSION]);
+    }
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
@@ -135,7 +184,7 @@ async function init(): Promise<void> {
   }
 }
 
-/** Create tables and seed on first use. Safe to call on every request. */
+/** Create/upgrade tables and seed on first use. Safe to call on every request. */
 export function ensureSchema(): Promise<void> {
   if (!g.__jrReady) {
     g.__jrReady = init().catch((e) => {
@@ -146,17 +195,54 @@ export function ensureSchema(): Promise<void> {
   return g.__jrReady;
 }
 
-/** Wipe all data and re-seed sample cases (admin demo tool). */
-export async function resetAll(): Promise<void> {
+/**
+ * Remove the sample network: demo organisations, their logins and sample cases. Real cases that were
+ * routed to a sample responder are re-offered to the remaining verified NGOs (or the authorities).
+ */
+export async function removeDemoData(): Promise<{ orgs: number; cases: number }> {
   await ensureSchema();
   const client = await pool().connect();
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(727001)");
-    await client.query("TRUNCATE orgs, cases, photos, notifications, audit");
-    const state = buildSeed(Date.now());
-    await persist(client, { cases: [], orgs: [], notifications: [], audit: [] }, state);
+    const demoOrgs = (await client.query("SELECT id FROM orgs WHERE data->>'demo'='true'")).rows.map((r) => r.id as string);
+    const demoCases = (await client.query("SELECT id FROM cases WHERE data->>'demo'='true'")).rows.map((r) => r.id as string);
+    if (demoCases.length) {
+      await client.query("DELETE FROM photos WHERE case_id = ANY($1)", [demoCases]);
+      await client.query("DELETE FROM notifications WHERE case_id = ANY($1)", [demoCases]);
+      await client.query("DELETE FROM cases WHERE id = ANY($1)", [demoCases]);
+    }
+    if (demoOrgs.length) {
+      await client.query("DELETE FROM users WHERE org_id = ANY($1)", [demoOrgs]);
+      await client.query("DELETE FROM org_auth WHERE org_id = ANY($1)", [demoOrgs]);
+      await client.query("DELETE FROM notifications WHERE to_key = ANY($1)", [demoOrgs.map((id) => `org:${id}`)]);
+      const remaining = (await client.query("SELECT data FROM orgs WHERE data->>'demo' IS DISTINCT FROM 'true'")).rows.map((r) => r.data);
+      await client.query("DELETE FROM orgs WHERE id = ANY($1)", [demoOrgs]);
+      const touched = (await client.query("SELECT data FROM cases WHERE org_id = ANY($1) OR vet_id = ANY($1)", [demoOrgs])).rows.map((r) => r.data as Case);
+      const now = Date.now();
+      for (const c of touched) {
+        const next: Case = { ...c };
+        if (demoOrgs.includes(c.vetId ?? "")) next.vetId = undefined;
+        if (demoOrgs.includes(c.orgId ?? "")) {
+          next.orgId = undefined;
+          next.rescuer = undefined;
+          next.vehicle = undefined;
+          const pick = c.status === "reported" ? rankResponders({ ...c, declinedBy: [] }, remaining)[0] : undefined;
+          if (pick) {
+            next.orgId = pick.org.id;
+            next.offeredAt = now;
+            next.timeline = [...c.timeline, { at: now, status: "escalated", text: `Sample responder removed - re-offered to ${pick.org.name}`, by: "system" }];
+          } else {
+            next.escalatedToAuthority = true;
+            next.accepted = false;
+            next.timeline = [...c.timeline, { at: now, status: "escalated", text: "Sample responder removed - escalated to the authorities", by: "system" }];
+          }
+        }
+        await upsertCase(client, next);
+      }
+    }
     await client.query("COMMIT");
+    return { orgs: demoOrgs.length, cases: demoCases.length };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
     throw e;

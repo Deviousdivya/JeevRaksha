@@ -102,7 +102,7 @@ export function buildSeed(now: number): AppState {
     [],
   );
 
-  // No escalation sweep here on purpose: the live app sweeps on an interval,
-  // so visitors can watch the overdue critical case escalate.
+  // Everything here is sample data: admins can remove it in one click once real organisations join.
+  s = { ...s, orgs: s.orgs.map((o) => ({ ...o, demo: true })), cases: s.cases.map((c) => ({ ...c, demo: true })) };
   return s;
 }
