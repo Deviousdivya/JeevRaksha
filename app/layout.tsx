@@ -1,26 +1,26 @@
 import type { Metadata, Viewport } from "next";
+import { Inter } from "next/font/google";
 import "./globals.css";
+import Footer from "@/components/Footer";
 import Nav from "@/components/Nav";
 import { StoreProvider } from "@/components/Store";
 
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
+
 export const metadata: Metadata = {
-  title: "JeevRaksha - Animal Rescue & Welfare Platform",
-  description:
-    "Report injured animals, get AI-triaged help from verified NGOs and vets, and track every rescue from report to recovery.",
+  title: { default: "JeevRaksha - Animal Rescue & Welfare Platform", template: "%s · JeevRaksha" },
+  description: "Report injured animals, get triaged help from verified NGOs and vets, and track every rescue from report to recovery.",
 };
-export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#238356" };
+export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#157c52" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body>
+    <html lang="en" className={inter.variable}>
+      <body className="font-sans">
         <StoreProvider>
           <Nav />
-          <main className="mx-auto max-w-6xl px-4 py-6">{children}</main>
-          <footer className="mx-auto max-w-6xl px-4 pb-10 pt-4 text-xs text-slate-500">
-            JeevRaksha is a demonstration platform seeded with sample data. In an emergency, call your local animal helpline or
-            veterinarian. Never put yourself at risk to rescue an animal.
-          </footer>
+          <main className="page py-8">{children}</main>
+          <Footer />
         </StoreProvider>
       </body>
     </html>
