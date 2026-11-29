@@ -83,6 +83,36 @@ export interface Case {
   closedAt?: number;
   /** part of the sample dataset */
   demo?: boolean;
+  /** optional email for status updates (private) */
+  reporterEmail?: string;
+  /** sha-256 of the reporter's private key; authorises messaging and data erasure by the reporter */
+  reporterKeyHash?: string;
+  /** masked conversation between reporter and responders (no phone numbers exchanged) */
+  messages?: CaseMessage[];
+  /** vision/LLM second opinion, applied after the report is accepted */
+  ai?: AiAssessment;
+}
+
+export interface CaseMessage {
+  id: string;
+  at: number;
+  from: "reporter" | "responder";
+  by: string;
+  text: string;
+}
+
+export interface AiAssessment {
+  model: string;
+  at: number;
+  severity: number;
+  confidence: number;
+  speciesSeen: string;
+  speciesMatches: boolean;
+  injuries: string[];
+  hazards: string[];
+  summary: string;
+  language: string;
+  looksReal: boolean;
 }
 
 export interface Notification {
@@ -108,6 +138,8 @@ export interface AppState {
   orgs: Org[];
   notifications: Notification[];
   audit: AuditEntry[];
+  /** active (accepted, not closed) case count per responder; server-populated for dispatch */
+  load?: Record<string, number>;
 }
 
 export interface Session {

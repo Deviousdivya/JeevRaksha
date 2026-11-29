@@ -27,7 +27,7 @@ export function pool(): Pool {
   return g.__jrPool;
 }
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS schema_meta (k text PRIMARY KEY, v int NOT NULL);
@@ -65,6 +65,14 @@ CREATE INDEX IF NOT EXISTS notifications_to_idx ON notifications(to_key, at DESC
 CREATE TABLE IF NOT EXISTS audit (id text PRIMARY KEY, at bigint NOT NULL, data jsonb NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_at_idx ON audit(at DESC);
 CREATE TABLE IF NOT EXISTS rate_limits (key text PRIMARY KEY, count int NOT NULL, reset_at bigint NOT NULL);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pw_changed_at bigint NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash text PRIMARY KEY,
+  user_id text NOT NULL,
+  expires_at bigint NOT NULL,
+  used boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS password_resets_user_idx ON password_resets(user_id);
 `;
 
 /** Insert or update only the rows that differ between `before` and `after`, using few round trips. */
@@ -158,7 +166,7 @@ async function init(): Promise<void> {
     await client.query("SELECT pg_advisory_xact_lock(727001)");
     await client.query(SCHEMA);
     const v = (await client.query("SELECT v FROM schema_meta WHERE k='version'")).rows[0]?.v ?? 0;
-    if (v < SCHEMA_VERSION) {
+    if (v < 2) {
       const orgs = (await client.query("SELECT data FROM orgs")).rows.map((r) => r.data);
       if (orgs.length === 0) {
         await seedDemo(client);
@@ -173,8 +181,8 @@ async function init(): Promise<void> {
         const a = adminCredentials();
         await insertUser(client, { id: "u_admin", email: a.email, password: a.password, role: "admin", orgId: "admin", name: "Administrator" });
       }
-      await client.query("INSERT INTO schema_meta(k,v) VALUES('version',$1) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [SCHEMA_VERSION]);
     }
+    await client.query("INSERT INTO schema_meta(k,v) VALUES('version',$1) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [SCHEMA_VERSION]);
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
