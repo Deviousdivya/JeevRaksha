@@ -105,7 +105,13 @@ export function snapshotFor(
   session: StaffSession,
   all: { orgs: Org[]; cases: Case[]; notifications: Notification[]; audit: AuditEntry[] },
 ): AppState {
-  const { orgs } = all;
+  // Other organisations' contact details and unverified applicants are for administrators only.
+  const orgs =
+    session.role === "admin"
+      ? all.orgs
+      : all.orgs
+          .filter((o) => o.verified || o.id === session.orgId)
+          .map((o) => (o.id === session.orgId ? o : { ...o, email: undefined, phone: undefined, contactName: undefined, address: undefined, reviewNote: undefined, registration: "" }));
   let cases: Case[];
   if (session.role === "admin") {
     cases = all.cases;

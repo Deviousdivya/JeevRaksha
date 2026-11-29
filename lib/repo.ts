@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { ensureSchema, persist, pool } from "./db.ts";
 import { runEscalation } from "./engine.ts";
@@ -103,16 +104,6 @@ export async function readPhoto(caseId: string): Promise<string | null> {
   return r.rows[0]?.data_url ?? null;
 }
 
-export async function readCodeHash(orgId: string): Promise<string | null> {
-  await ensureSchema();
-  const r = await pool().query("SELECT code_hash FROM org_auth WHERE org_id=$1", [orgId]);
-  return r.rows[0]?.code_hash ?? null;
-}
-
-export async function writeCodeHash(orgId: string, hash: string): Promise<void> {
-  await ensureSchema();
-  await pool().query("INSERT INTO org_auth(org_id,code_hash) VALUES($1,$2) ON CONFLICT (org_id) DO UPDATE SET code_hash=EXCLUDED.code_hash", [orgId, hash]);
-}
 
 const slaFor = (c: { priority: keyof typeof SLA_MINUTES }) => SLA_MINUTES[c.priority];
 
@@ -129,4 +120,123 @@ export async function sweepEscalations(now = Date.now(), skewMs = 0): Promise<nu
     const next = runEscalation(s, now + skewMs, slaFor);
     return { state: next, result: next.cases.filter((c, i) => c !== s.cases[i]).length || overdue.length };
   });
+}
+
+// ---------------------------------------------------------------- users & registration
+
+export interface UserRow {
+  id: string;
+  email: string;
+  password_hash: string;
+  role: "ngo" | "vet" | "admin";
+  org_id: string | null;
+  name: string;
+  disabled: boolean;
+  created_at: string;
+}
+
+export async function findUserByEmail(email: string): Promise<UserRow | null> {
+  await ensureSchema();
+  const r = await pool().query("SELECT * FROM users WHERE email=$1", [email.trim().toLowerCase()]);
+  return r.rows[0] ?? null;
+}
+
+export async function findUserById(id: string): Promise<UserRow | null> {
+  await ensureSchema();
+  const r = await pool().query("SELECT * FROM users WHERE id=$1", [id]);
+  return r.rows[0] ?? null;
+}
+
+export async function listUsers() {
+  await ensureSchema();
+  const r = await pool().query("SELECT id,email,role,org_id,name,disabled,created_at FROM users ORDER BY created_at DESC LIMIT 300");
+  return r.rows as { id: string; email: string; role: string; org_id: string | null; name: string; disabled: boolean; created_at: string }[];
+}
+
+export async function setUserPassword(id: string, hash: string): Promise<void> {
+  await ensureSchema();
+  await pool().query("UPDATE users SET password_hash=$2 WHERE id=$1", [id, hash]);
+}
+
+export async function setUserDisabled(id: string, disabled: boolean): Promise<void> {
+  await ensureSchema();
+  await pool().query("UPDATE users SET disabled=$2 WHERE id=$1", [id, disabled]);
+}
+
+export async function createAdminUser(email: string, name: string, passwordHash: string): Promise<{ ok: boolean; error?: string }> {
+  await ensureSchema();
+  const r = await pool().query(
+    "INSERT INTO users(id,email,password_hash,role,org_id,name,created_at) VALUES($1,$2,$3,'admin','admin',$4,$5) ON CONFLICT (email) DO NOTHING",
+    [`u_${randomBytes(6).toString("hex")}`, email.trim().toLowerCase(), passwordHash, name, Date.now()],
+  );
+  return r.rowCount ? { ok: true } : { ok: false, error: "That email is already registered" };
+}
+
+export interface Registration {
+  kind: "ngo" | "vet";
+  name: string;
+  registration: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  address: string;
+  lat: number;
+  lng: number;
+  species: string[];
+  rescuers: string[];
+  vehicles: string[];
+  passwordHash: string;
+}
+
+/** Create a pending organisation and its first login in one transaction, and alert the administrators. */
+export async function registerOrganisation(r: Registration): Promise<{ ok: true; orgId: string; userId: string } | { ok: false; error: string }> {
+  await ensureSchema();
+  const client = await pool().connect();
+  try {
+    await client.query("BEGIN");
+    const email = r.email.trim().toLowerCase();
+    if ((await client.query("SELECT 1 FROM users WHERE email=$1", [email])).rows.length) {
+      await client.query("ROLLBACK");
+      return { ok: false, error: "An account with this email already exists. Try signing in." };
+    }
+    const dupReg = await client.query("SELECT 1 FROM orgs WHERE lower(data->>'registration') = lower($1) AND data->>'demo' IS DISTINCT FROM 'true'", [r.registration]);
+    if (dupReg.rows.length) {
+      await client.query("ROLLBACK");
+      return { ok: false, error: "An organisation with this registration number is already registered." };
+    }
+    const now = Date.now();
+    const orgId = `${r.kind}-${randomBytes(4).toString("hex")}`;
+    const userId = `u_${randomBytes(6).toString("hex")}`;
+    const org: Org = {
+      id: orgId,
+      name: r.name,
+      kind: r.kind,
+      lat: r.lat,
+      lng: r.lng,
+      verified: false,
+      available: true,
+      species: r.species.length ? r.species : ["all"],
+      rescuers: r.rescuers,
+      vehicles: r.vehicles,
+      registration: r.registration,
+      contactName: r.contactName,
+      email,
+      phone: r.phone,
+      address: r.address,
+      createdAt: now,
+    };
+    await client.query("INSERT INTO orgs(id,data) VALUES($1,$2)", [orgId, JSON.stringify(org)]);
+    await client.query("INSERT INTO users(id,email,password_hash,role,org_id,name,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)", [userId, email, r.passwordHash, r.kind, orgId, r.name, now]);
+    const note: Notification = { id: `n_${randomBytes(6).toString("hex")}`, at: now, to: "admin", caseId: "", text: `New ${r.kind === "ngo" ? "NGO" : "veterinary"} application: ${r.name}`, read: false };
+    await client.query("INSERT INTO notifications(id,at,to_key,case_id,data) VALUES($1,$2,$3,NULL,$4)", [note.id, now, "admin", JSON.stringify(note)]);
+    const log: AuditEntry = { id: `a_${randomBytes(6).toString("hex")}`, at: now, actor: r.name, action: "org.register", detail: `${r.name} (${r.registration})` };
+    await client.query("INSERT INTO audit(id,at,data) VALUES($1,$2,$3)", [log.id, now, JSON.stringify(log)]);
+    await client.query("COMMIT");
+    return { ok: true, orgId, userId };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
 }

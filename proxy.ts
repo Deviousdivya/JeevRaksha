@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 const mode = process.env.NEXT_PUBLIC_APP_MODE;
 
 const REPORT_ALLOWED = [/^\/$/, /^\/report(\/|$)/, /^\/track(\/|$)/, /^\/animal\//, /^\/api\/(reports|triage|public|animals|photos|geo)(\/|$)/];
-const CONSOLE_ALLOWED = [/^\/$/, /^\/login$/, /^\/(ngo|vet|admin)$/, /^\/track\//, /^\/animal\//, /^\/api\/(auth|console|cron|photos|animals|geo)(\/|$)/];
+const CONSOLE_ALLOWED = [/^\/$/, /^\/(login|register|account)$/, /^\/(ngo|vet|admin)$/, /^\/track\//, /^\/animal\//, /^\/api\/(auth|console|cron|photos|animals|geo)(\/|$)/];
 
 /** Each deployment only exposes its own half of the product, even though both ship the same code. */
 export function proxy(req: NextRequest) {
