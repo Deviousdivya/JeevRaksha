@@ -101,7 +101,7 @@ export default function Track() {
           onRoute={setEta}
           markers={[
             { lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], pulse: c.status !== "closed", label: "Animal location", sub: c.landmark || c.species },
-            ...(c.responder ? [{ kind: "org" as const, icon: "🐾", lat: c.responder.lat, lng: c.responder.lng, color: "#1d6a47", label: c.responder.name, sub: "Rescue team" }] : []),
+            ...(c.responder ? [{ kind: "org" as const, icon: "paw", lat: c.responder.lat, lng: c.responder.lng, color: "#1d6a47", label: c.responder.name, sub: "Rescue team" }] : []),
           ]}
         />
         <Card>
