@@ -10,7 +10,7 @@ const sess = { role: "ngo" as const, orgId: "ngo-1", name: "Paws & Hearts Rescue
 test("session token: round-trips, rejects tampering and expiry", () => {
   const now = Date.now();
   const t = createToken(sess, now);
-  assert.deepEqual(verifyToken(t, now + 1000), sess);
+  assert.deepEqual(verifyToken(t, now + 1000), { ...sess, iat: now });
   assert.equal(verifyToken(t, now + 13 * 60 * 60 * 1000), null, "expired");
   const [p, sig] = t.split(".");
   const forged = Buffer.from(JSON.stringify({ ...sess, role: "admin", exp: now + 1e9 })).toString("base64url");
