@@ -4,39 +4,50 @@ A full-stack **Animal Rescue & Welfare Platform** that connects citizens with ve
 
 ## Two sites, one backend
 
-| Site | Audience | URL | Auth |
+| Site | Audience | URL | Access |
 |---|---|---|---|
-| **Report site** | Anyone | https://jeevraksha-report.vercel.app | none |
-| **Rescue console** | NGOs, vets, government admin | https://jeevraksha-console.vercel.app | access-code sign-in, server-enforced |
+| **Report site** | Anyone | https://jeevraksha-report.vercel.app | none - no account needed |
+| **Rescue console** | NGOs, vets, government admin | https://jeevraksha-console.vercel.app | email + password (self-registration, admin approval) |
 
 Both are **the same Next.js codebase deployed as two Vercel projects** that talk to **one shared Neon Postgres database**. A build-time switch (`NEXT_PUBLIC_APP_MODE=report|console`) plus `proxy.ts` makes each deployment expose only its own pages and API routes (the other half returns 404).
 
 ```
- Citizen ──► Report site ──┐                      ┌──► Rescue console ◄── NGO / Vet / Admin
-   (public, no login)      │                      │     (signed session cookie)
-                           ▼                      ▼
-                     Next.js API routes  ──►  Neon Postgres  (cases, orgs, notifications, audit, photos)
-                           ▲                      ▲
-        live tracking ─────┘   polling (4 s)      └───── console polls for new reports & updates
+ Citizen --> Report site --+                       +--> Rescue console <-- NGO / Vet / Admin
+   (public, no login)      |                       |     (signed session cookie)
+                           v                       v
+                     Next.js API routes  -->  Neon Postgres  (cases, orgs, users, notifications, audit, photos)
+                           ^                       ^
+        live tracking -----+   polling (4 s)       +----- console polls for new reports & updates
 ```
 
-**How a report reaches the console:** the citizen's `POST /api/reports` writes a triaged case to Postgres and auto-matches the nearest verified NGO. The console polls `GET /api/console/state` every 4 s, so the offer appears on that NGO's dashboard within seconds. Every console action (`accept`, `assign`, `advance`, vet notes…) is a transaction on the same row, and the citizen's tracking page - polling `GET /api/reports/:id` - shows the new status, rescuer and timeline almost immediately.
+**How a report reaches the console:** the citizen's `POST /api/reports` writes a triaged case to Postgres and auto-matches the nearest *approved* NGO. The console polls `GET /api/console/state` every 4 s, so the offer appears on that NGO's dashboard within seconds. Every console action (accept, assign, advance, vet notes...) is a transaction on the same row, and the citizen's tracking page (polling `GET /api/reports/:id`) shows the new status, rescuer, route and ETA almost immediately.
+
+## How organisations get access
+
+1. **Register** at the console (`/register`): organisation type, registration / licence number, contact person, base location (map pin), species handled, rescuers and vehicles, and a password. The account is created in a **pending** state.
+2. A **platform administrator** reviews the application in *Admin -> Organisation applications* and **approves** or **rejects** it (a reason is shown to the applicant).
+3. Once approved, the organisation appears on the map and starts receiving nearby cases. While pending it can sign in to see its status but receives no cases.
+4. Administrators can add other administrators, issue temporary passwords, and disable accounts (*Admin -> Users & access*). Everyone can change their own password at `/account`.
+
+**First-time setup:** the first administrator is created from the `ADMIN_EMAIL` / `ADMIN_PASSWORD` environment variables on first start. Sign in, add yourself as an administrator with your real email, then disable the bootstrap account.
+
+**Sample network:** a fresh database is seeded with demo organisations and cases around Bengaluru (clearly badged "sample") so the product can be explored immediately. Their logins are listed on the console sign-in page and only unlock sample organisations. **Admin -> Remove sample data** deletes them in one click when real organisations join; real cases that were routed to a sample responder are re-offered to remaining NGOs or the authorities.
 
 ## Features
 
 | Area | What it does |
 |---|---|
-| **Citizen reporting** | Photo (auto-downscaled JPEG), description, incident type, species, GPS or map pin, safety acknowledgement |
-| **AI triage** | Signal-based scoring → Critical / High / Medium / Low with reasons and safety advice (`POST /api/triage`) |
-| **Smart assignment** | Ranks verified, available, species-capable NGOs by distance (haversine) with specialist bonus |
-| **Escalation** | SLA per priority (5/15/30/60 min). Missed or declined → next-nearest NGO → after 2 misses, the authorities. Runs lazily on every poll (cheap read first), so it works without a scheduler |
-| **NGO dashboard** | Incoming offers with SLA countdown, accept/decline, assign rescuer + vehicle, advance stages, availability toggle |
+| **Citizen reporting** | Photo (auto-downscaled JPEG), description, incident type, species, GPS / address search / map pin, safety acknowledgement. No account needed |
+| **AI triage** | Signal-based scoring -> Critical / High / Medium / Low with reasons and safety advice (`POST /api/triage`) |
+| **Smart assignment** | Ranks approved, available, species-capable NGOs by distance (haversine) with specialist bonus |
+| **Escalation** | SLA per priority (5/15/30/60 min). Missed or declined -> next-nearest NGO -> after 2 misses, the authorities. Runs lazily on every poll (cheap read first), so it works without a scheduler |
+| **NGO dashboard** | Incoming offers with SLA countdown, accept/decline, assign rescuer + vehicle, route + ETA, advance stages, manage team/vehicles/species, availability toggle |
 | **Vet interface** | Referred patients, diagnosis / treatment / medicines / recovery |
-| **Admin dashboard** | Org verification, issue new access codes, KPIs, response times, NGO performance, hotspots, escalations, flagged reports, audit log |
-| **Case tracking** | Reported → Assigned → Rescue → Vet treatment → Recovery → Shelter/Release → Closed, with guards |
+| **Admin dashboard** | Application review, user management, KPIs, response times, NGO performance, hotspots, escalations, flagged reports, audit log |
+| **Case tracking** | Reported -> Assigned -> Rescue -> Vet treatment -> Recovery -> Shelter/Release -> Closed, with guards |
 | **Animal digital record** | Animal ID + QR code with rescue & treatment history |
 | **Notifications** | Per-audience, stored in the DB, shown in the console bell |
-| **Trust & safety** | Verified-only matching, duplicate (~150 m / 3 h) and spam heuristics (flag, never block), audit log |
+| **Trust & safety** | Approved-only matching, duplicate (~150 m / 3 h) and spam heuristics (flag, never block), audit log |
 
 ## Maps & location
 
@@ -47,10 +58,10 @@ Both are **the same Next.js codebase deployed as two Vercel projects** that talk
 
 ## Security & privacy model
 
-- **Server-enforced RBAC.** Staff APIs require an HMAC-signed, `httpOnly`, `SameSite=Lax`, 12-hour session cookie. Authorisation is decided from the session and the case row (e.g. an NGO may only act on cases offered to *it*; a vet only on its referred patients; admin-only actions are checked server-side). Client-sent names/org ids are never trusted.
+- **Server-enforced RBAC.** Staff APIs require an HMAC-signed, `httpOnly`, `SameSite=Lax`, 12-hour session cookie. Authorisation is decided from the session and the case/org row (an NGO may only act on cases offered to *it*; a vet only on its referred patients; approvals and user management are admin-only). Client-sent names/org ids are never trusted. Organisations awaiting approval cannot act on cases.
 - **Role-scoped data.** The console snapshot is filtered per role. Reporter name/phone are revealed only to the NGO *after it accepts*, to the referred vet, and to admin. Other NGOs see map pins only.
 - **Public views carry no PII** (no reporter identity, flags or internal data); public map coordinates are rounded.
-- Access codes are scrypt-hashed. Login (10/15 min/IP) and report submission (8/h/IP) are rate-limited in the database. State-changing routes reject cross-origin requests. Security headers set in `next.config.mjs`.
+- Passwords are scrypt-hashed (min. 10 chars, letters + numbers). Login (15/15 min/IP and 8/15 min/account) and report submission (8/h/IP) are rate-limited in the database. State-changing routes reject cross-origin requests. Security headers set in `next.config.mjs`.
 - Case ids are random (32^6); anyone holding an id can view that case's public tracking page.
 
 ## Tech stack
@@ -64,8 +75,8 @@ npm install
 # .env.local
 DATABASE_URL=postgres://...        # any Postgres (Neon free tier works)
 SESSION_SECRET=<32+ random chars>
-STAFF_CODE=<access code shared by all seeded NGOs/vets>
-ADMIN_CODE=<administrator access code>
+ADMIN_EMAIL=<first administrator email>
+ADMIN_PASSWORD=<first administrator password>
 npm run dev                        # APP_MODE defaults to "all": both sites on one origin
 npm test                           # domain + security tests (Node 22.6+)
 ```
@@ -80,13 +91,13 @@ Two Vercel projects from this repo, same `DATABASE_URL`:
 |---|:-:|:-:|
 | `NEXT_PUBLIC_APP_MODE` | `report` | `console` |
 | `DATABASE_URL` | ✓ | ✓ |
-| `SESSION_SECRET`, `STAFF_CODE`, `ADMIN_CODE` | ✓ | ✓ |
+| `SESSION_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | ✓ | ✓ |
 | `NEXT_PUBLIC_CONSOLE_URL` / `NEXT_PUBLIC_REPORT_URL` (cross-links) | console url | report url |
 | `CRON_SECRET` (optional, for `/api/cron/escalate`) | | ✓ |
 
 ## Known limits / next steps
 
-- Sign-in is a per-organisation **access code** (admin can issue new ones). For production use email/phone OTP or SSO and an onboarding flow with document verification.
+- Sign-in is email + password with admin approval. For production add email verification, MFA/SSO, password reset by email, and document upload for verification. No email/SMS provider is wired in yet, so approvals and notifications are in-app only.
 - Live updates use short polling. Move to SSE/WebSockets (or Neon + realtime) at scale.
 - Triage is rule-based. Swap `lib/triage.ts` for a vision/LLM classifier behind the same contract.
 - Notifications are in-app only; add SMS/WhatsApp/push.
