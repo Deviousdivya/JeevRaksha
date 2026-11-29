@@ -92,7 +92,7 @@ export default function Login() {
           <p className="mt-5 text-center text-sm text-ink-500">
             New organisation? <Link href="/register" className="font-semibold text-leaf-700 hover:underline">Register for access</Link>
           </p>
-          <p className="mt-2 text-center text-xs text-slate-400">Forgot your password? Ask your platform administrator to issue a temporary one.</p>
+          <p className="mt-2 text-center text-sm"><Link href="/forgot" className="font-medium text-ink-500 hover:text-leaf-700 hover:underline">Forgot your password?</Link></p>
         </Card>
 
         {demo?.active && (
