@@ -32,6 +32,13 @@ function VetCase({ c }: { c: Case }) {
           ))}
         </ul>
       )}
+      {c.status === "treatment" && !c.receivedAt && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">
+          <span className="min-w-0 flex-1 text-amber-900">Has the animal arrived at your clinic? Confirming lets the reporter know it is safe and being examined.</span>
+          <Btn size="sm" onClick={() => void act({ action: "received", caseId: c.id })}>Animal received</Btn>
+        </div>
+      )}
+      {c.receivedAt && c.status === "treatment" && <p className="mb-3 text-xs font-medium text-leaf-700">Received at your clinic {timeAgo(c.receivedAt, now)}.</p>}
       {c.status === "treatment" || c.status === "recovery" ? (
         <form
           className="grid gap-3 sm:grid-cols-2"
