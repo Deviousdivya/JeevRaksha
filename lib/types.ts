@@ -91,6 +91,34 @@ export interface Case {
   messages?: CaseMessage[];
   /** vision/LLM second opinion, applied after the report is accepted */
   ai?: AiAssessment;
+  /** latest GPS fix from the rescuer's device, present only while a trip is active */
+  live?: LiveFix;
+  /** the rescuer's journey to the animal */
+  trip?: Trip;
+  /** vet confirmed the animal arrived at the clinic */
+  receivedAt?: number;
+}
+
+export interface LiveFix {
+  lat: number;
+  lng: number;
+  /** accuracy radius in metres */
+  acc: number;
+  at: number;
+  speed?: number;
+  heading?: number;
+}
+
+export interface Trip {
+  active: boolean;
+  phase: "en_route" | "on_scene";
+  startedAt: number;
+  /** auto-detected: GPS came within range of the animal */
+  arrivedAt?: number;
+  /** confirmed by the rescuer: they are with the animal */
+  reachedAnimalAt?: number;
+  /** breadcrumb trail [lat, lng, time] */
+  trail: [number, number, number][];
 }
 
 export interface CaseMessage {

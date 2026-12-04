@@ -1,8 +1,10 @@
 import { explainMatch, nearestShelter, nearestVet, rankResponders } from "./assign.ts";
+import { haversineKm } from "./geo.ts";
 import { screenReport } from "./fraud.ts";
 import { priorityFromScore, triage } from "./triage.ts";
 import type {
   AiAssessment,
+  LiveFix,
   AppState,
   AuditEntry,
   Case,
@@ -254,6 +256,8 @@ export function advanceCase(
   let n = patchCase(s, caseId, (x) => ({
     ...x,
     status: next,
+    live: undefined,
+    trip: x.trip ? { ...x.trip, active: false } : x.trip,
     vetId,
     outcome: next === "shelter" ? outcome : x.outcome,
     closedAt: next === "closed" ? now : x.closedAt,
@@ -468,4 +472,100 @@ export function eraseReporterData(s: AppState, caseId: string, now: number): App
     timeline: [...x.timeline, { at: now, status: "note", text: "Reporter personal data erased at their request", by: "reporter" }],
   }));
   return audit(n, "reporter", "privacy.erase", caseId, now);
+}
+
+// ------------------------------------------------------------------ live rescue tracking
+
+/** Within this distance of the reported spot the rescuer is considered to have arrived. */
+export const ARRIVE_RADIUS_M = 80;
+const MAX_TRAIL = 120;
+
+/** The rescuer starts (or resumes) sharing their live location for a case. */
+export function startTrip(s: AppState, caseId: string, actor: string, now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c || !c.accepted || (c.status !== "assigned" && c.status !== "rescue") || c.trip?.active) return s;
+  const first = !c.trip;
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    trip: { phase: "en_route", startedAt: now, trail: [], ...x.trip, active: true },
+    timeline: first ? [...x.timeline, { at: now, status: "note", text: `${actor} started the trip to the animal`, by: actor }] : x.timeline,
+  }));
+  if (first) n = notify(n, `citizen:${caseId}`, caseId, `${actor} is on the way to the animal.`, now);
+  return first ? audit(n, actor, "trip.start", caseId, now) : n;
+}
+
+/**
+ * Record a GPS fix from the rescuer's device. Keeps the latest position and a thinned breadcrumb trail, and
+ * detects arrival automatically (GPS within range of the animal) so the reporter learns the moment help is there.
+ */
+export function recordLocation(s: AppState, caseId: string, raw: LiveFix, now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c || !c.trip?.active || (c.status !== "assigned" && c.status !== "rescue")) return s;
+  if (!Number.isFinite(raw.lat) || !Number.isFinite(raw.lng) || Math.abs(raw.lat) > 90 || Math.abs(raw.lng) > 180) return s;
+  const fix: LiveFix = {
+    lat: raw.lat,
+    lng: raw.lng,
+    acc: Math.max(0, Math.min(5000, Number.isFinite(raw.acc) ? raw.acc : 100)),
+    at: now,
+    speed: Number.isFinite(raw.speed) ? Math.max(0, Math.min(80, raw.speed as number)) : undefined,
+    heading: Number.isFinite(raw.heading) ? (((raw.heading as number) % 360) + 360) % 360 : undefined,
+  };
+  const trip = c.trip;
+  const last = trip.trail[trip.trail.length - 1];
+  const movedM = last ? haversineKm(last[0], last[1], fix.lat, fix.lng) * 1000 : Infinity;
+  const trail: [number, number, number][] =
+    movedM >= 10 || !last || now - last[2] >= 20_000 ? [...trip.trail, [fix.lat, fix.lng, now] as [number, number, number]].slice(-MAX_TRAIL) : trip.trail;
+
+  const distM = haversineKm(fix.lat, fix.lng, c.lat, c.lng) * 1000;
+  // A poor fix must not trigger a false arrival: require the position to be inside range once its own error is accounted for.
+  const arrived = !trip.arrivedAt && fix.acc <= 150 && distM <= Math.max(ARRIVE_RADIUS_M, Math.min(fix.acc, 150));
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    live: fix,
+    trip: {
+      ...trip,
+      trail,
+      ...(arrived ? { phase: "on_scene" as const, arrivedAt: now } : {}),
+    },
+    timeline: arrived ? [...x.timeline, { at: now, status: "note", text: "Rescuer has arrived at the location (GPS)", by: "system" }] : x.timeline,
+  }));
+  if (arrived) {
+    n = notify(n, `citizen:${caseId}`, caseId, "The rescuer has arrived at the location.", now);
+    n = audit(n, "system", "trip.arrived", `${caseId} (${Math.round(distM)} m)`, now);
+  }
+  return n;
+}
+
+/** The rescuer confirms they are physically with the animal. */
+export function confirmReached(s: AppState, caseId: string, actor: string, now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c || !c.trip || c.trip.reachedAnimalAt || (c.status !== "assigned" && c.status !== "rescue")) return s;
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    trip: { ...x.trip!, phase: "on_scene", arrivedAt: x.trip!.arrivedAt ?? now, reachedAnimalAt: now },
+    timeline: [...x.timeline, { at: now, status: "note", text: `${actor} reached the animal`, by: actor }],
+  }));
+  n = notify(n, `citizen:${caseId}`, caseId, "The rescuer is with the animal now.", now);
+  return audit(n, actor, "trip.reached", caseId, now);
+}
+
+/** The rescuer stops sharing location without ending the case (e.g. phone dying). */
+export function stopTrip(s: AppState, caseId: string): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c?.trip?.active) return s;
+  return patchCase(s, caseId, (x) => ({ ...x, live: undefined, trip: { ...x.trip!, active: false } }));
+}
+
+/** The vet confirms the animal has arrived at the clinic. */
+export function markReceived(s: AppState, caseId: string, vetId: string, now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  const vet = s.orgs.find((o) => o.id === vetId);
+  if (!c || !vet || c.vetId !== vetId || c.status !== "treatment" || c.receivedAt) return s;
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    receivedAt: now,
+    timeline: [...x.timeline, { at: now, status: "note", text: `Animal received at ${vet.name}`, by: vet.name }],
+  }));
+  n = notify(n, `citizen:${caseId}`, caseId, `The animal has arrived at ${vet.name} and is being examined.`, now);
+  return audit(n, vet.name, "case.received", caseId, now);
 }
