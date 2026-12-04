@@ -16,7 +16,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     (session.role === "ngo" && c.orgId === session.orgId && c.accepted) ||
     (session.role === "vet" && c.vetId === session.orgId);
   return json({
-    case: publicCase(c, orgs),
+    case: publicCase(c, orgs, owner),
     private: owner
       ? { reporterName: c.reporterName, reporterContact: c.reporterContact, reporterEmail: c.reporterEmail ?? null, flags: c.flags, reasons: c.reasons, escalations: c.escalations, messages: c.messages ?? [], ai: c.ai ?? null }
       : null,

@@ -28,11 +28,26 @@ export interface PublicCase {
   treatments: Treatment[];
   responder?: { name: string; lat: number; lng: number };
   vet?: { name: string };
+  receivedAt?: number;
+  /** progress of the rescuer's journey (no coordinates) */
+  trip?: { active: boolean; phase: "en_route" | "on_scene"; startedAt: number; arrivedAt?: number; reachedAnimalAt?: number };
+  /** rescuer's live position while a trip is active. Rounded to ~100 m unless the reporter's private key was supplied. */
+  live?: { lat: number; lng: number; at: number; speed?: number; heading?: number; exact: boolean };
+  /** breadcrumb trail [lat, lng], exact viewers only */
+  trail?: [number, number][];
 }
 
 const round = (n: number) => Math.round(n * 10000) / 10000;
 
-export function publicCase(c: Case, orgs: Org[]): PublicCase {
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+const r5 = (n: number) => Math.round(n * 1e5) / 1e5;
+const LIVE_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * @param exact true when the viewer proved they are the reporter (private key): they get the rescuer's precise
+ * live position and trail. Anyone else with only the case id sees progress and a position blurred to ~100 m.
+ */
+export function publicCase(c: Case, orgs: Org[], exact = false, now = Date.now()): PublicCase {
   const org = orgs.find((o) => o.id === c.orgId);
   const vet = orgs.find((o) => o.id === c.vetId);
   return {
@@ -60,6 +75,13 @@ export function publicCase(c: Case, orgs: Org[]): PublicCase {
     treatments: c.treatments,
     responder: org ? { name: org.name, lat: org.lat, lng: org.lng } : undefined,
     vet: vet ? { name: vet.name } : undefined,
+    receivedAt: c.receivedAt,
+    trip: c.trip ? { active: c.trip.active, phase: c.trip.phase, startedAt: c.trip.startedAt, arrivedAt: c.trip.arrivedAt, reachedAnimalAt: c.trip.reachedAnimalAt } : undefined,
+    live:
+      c.trip?.active && c.live && now - c.live.at < LIVE_MAX_AGE_MS
+        ? { lat: exact ? r5(c.live.lat) : r3(c.live.lat), lng: exact ? r5(c.live.lng) : r3(c.live.lng), at: c.live.at, speed: c.live.speed, heading: c.live.heading, exact }
+        : undefined,
+    trail: exact && c.trip?.active ? c.trip.trail.slice(-60).map((p) => [r5(p[0]), r5(p[1])] as [number, number]) : undefined,
   };
 }
 
