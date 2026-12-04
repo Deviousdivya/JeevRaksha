@@ -197,6 +197,7 @@ function Dashboard() {
             heat={state.cases.map((c) => ({ lat: c.lat, lng: c.lng, weight: c.priority === "critical" ? 3 : c.priority === "high" ? 2 : 1 }))}
             markers={[
               ...state.orgs.filter((o) => o.kind !== "authority" && (o.verified || !o.rejected)).map((o) => ({ kind: "org" as const, icon: ORG_ICON[o.kind], lat: o.lat, lng: o.lng, color: o.verified ? "#157c52" : "#94a3b8", label: o.name, sub: `${o.kind}${o.verified ? "" : " - pending approval"}` })),
+              ...active.filter((c) => c.trip?.active && c.live).map((c) => ({ kind: "org" as const, icon: "van", lat: c.live!.lat, lng: c.live!.lng, color: "#0b57d0", label: `Rescuer en route · ${c.id}`, sub: `${c.species} · live GPS`, href: `/track/${c.id}` })),
               ...active.map((c) => ({ lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], pulse: c.priority === "critical", label: `${c.id} · ${c.priority}`, sub: `${c.species} · ${c.status}`, href: `/track/${c.id}` })),
             ]}
           />
