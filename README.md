@@ -56,12 +56,22 @@ Both are **the same Next.js codebase deployed as two Vercel projects** that talk
 | **Works offline** | Installable PWA. The report form opens with no signal; a report written offline is stored on the phone and **sent automatically** when the connection returns. A saved-reports banner shows progress. |
 | **Hindi + English** | One tap switches the citizen experience to Hindi (browser language auto-detected). The AI reads reports written in any language and summarises them in English for responders. |
 | **AI vision triage (Claude)** | When `ANTHROPIC_API_KEY` is set, every report (text + photo) gets a second opinion from Claude after dispatch: injuries, urgency, species mismatch, "does this look like a real incident". It can only **raise** urgency, never delay help, and is skipped silently if unavailable. |
+| **Live rescue tracking** | When the NGO starts a rescue, its console shares the phone's **real GPS** (with permission). The reporter watches the rescuer move on the map with a route, a live ETA and a breadcrumb trail; **arrival is detected automatically** (GPS within 80 m, poor fixes can't fake it), the rescuer confirms "reached the animal", the vet confirms "received at the clinic", and the diagnosis, treatment and medicines appear on the tracker as the vet records them. Strangers with only the case ID see a position blurred to ~100 m; the exact position and trail need the reporter's private link; tracking ends the moment the animal is handed to a vet. |
 | **Explainable, load-aware dispatch** | Nearest *approved* NGO within 60 km, nudged by species expertise and **current workload**, so one NGO is not buried while another is idle. The timeline states why: "5.2 km away, handles dogs, 2 active cases". Beyond 60 km a case goes straight to the authorities. |
 | **Masked messaging** | Reporter and rescuers chat inside the platform: no phone numbers exchanged. The reporter's private key lives only in their link/device. |
 | **Mass-incident detection** | 3+ open reports within 2 km in 3 hours raise an alert (flood, fire, poisoning, accident) so authorities coordinate one incident, not N tickets. |
 | **Predictive demand & coverage gaps** | Forecasts where rescues are likely in the next 6 hours (recency × time of day × severity) and flags hot areas with no nearby NGO. |
 | **Privacy by design** | Reporter name/phone/email/messages auto-erased 30 days after closure; reporters can erase their own data any time; public views carry no PII. |
 | **Admin go-live checklist & exports** | A real readiness panel computed from the deployment, plus CSV exports (no reporter PII), all audit-logged. |
+
+## How live tracking works (and its limits)
+
+1. The NGO accepts and assigns a rescuer, then presses **Start rescue**. The console asks for location permission and begins sharing (a post every 5 s, only when the phone moved 10 m or every 20 s as a heartbeat).
+2. The server keeps the latest fix and a thinned trail for that trip, validates every fix, and rejects posts from anyone but the responding NGO.
+3. The reporter's tracker polls every 3 s: map marker, route from the rescuer's *real* position, ETA, journey checklist (trip started, arrived, reached the animal, received at the clinic) and the treatment card.
+4. Handing the animal to a vet, or pausing, clears the live position immediately.
+
+**Limits to know:** browsers pause GPS in background tabs, so the rescuer should keep the console page open during the trip (a native Android/iOS app is the way to track in the background); accuracy is whatever the phone's GPS gives; routes and ETAs come from the public OSRM server (assumes normal car traffic); updates are short-polling (3-5 s), not push.
 
 ## Maps & location
 
