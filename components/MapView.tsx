@@ -184,12 +184,13 @@ export default function MapView({
   const pins = useRef<maplibregl.Marker[]>([]);
   const pickPin = useRef<maplibregl.Marker | null>(null);
   const routeData = useRef<GeoJSON.FeatureCollection>(empty);
-  const latest = useRef({ heat, accuracy, onPick, onRoute });
-  latest.current = { heat, accuracy, onPick, onRoute };
+  const latest = useRef({ heat, accuracy, onPick, onRoute, markers });
+  latest.current = { heat, accuracy, onPick, onRoute, markers };
   const fitted = useRef<string | null>(null);
   const trailData = useRef<GeoJSON.FeatureCollection>(empty);
   const livePin = useRef<maplibregl.Marker | null>(null);
   const routeFitted = useRef(false);
+  const liveSeen = useRef(false);
 
   /** (Re)create overlay sources/layers. Called on every style load because switching basemaps wipes them. */
   function syncOverlays() {
@@ -384,6 +385,7 @@ export default function MapView({
     if (!liveMarker) {
       livePin.current?.remove();
       livePin.current = null;
+      liveSeen.current = false;
       return;
     }
     if (!livePin.current) {
@@ -394,6 +396,14 @@ export default function MapView({
       livePin.current = new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([liveMarker.lng, liveMarker.lat]).addTo(m);
     } else {
       livePin.current.setLngLat([liveMarker.lng, liveMarker.lat]);
+    }
+    // Keep the responder and the animal in view: re-frame when the responder first appears or drifts off-screen.
+    const here: [number, number] = [liveMarker.lng, liveMarker.lat];
+    if (!liveSeen.current || !m.getBounds().contains(here)) {
+      liveSeen.current = true;
+      const b = new maplibregl.LngLatBounds(here, here);
+      for (const x of latest.current.markers) if ((x.kind ?? (x.square ? "org" : "case")) === "case") b.extend([x.lng, x.lat]);
+      m.fitBounds(b, { padding: 90, maxZoom: 16, duration: 700 });
     }
     const el = livePin.current.getElement();
     el.classList.toggle("jr-live-stale", !!liveMarker.stale);
