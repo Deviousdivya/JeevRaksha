@@ -1,5 +1,5 @@
 "use client";
-import { Bot, Trash2 } from "lucide-react";
+import { Bot, CheckCircle2, Circle, ClipboardPlus, Navigation, Pill, Stethoscope, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -7,7 +7,7 @@ import Map from "@/components/Map";
 import type { RouteInfo } from "@/components/MapView";
 import Messages from "@/components/Messages";
 import { useStore } from "@/components/Store";
-import { Alert, Btn, Card, Loading, PRIORITY_HEX, PriorityBadge, SlaTimer, Stepper, formatEta, timeAgo } from "@/components/ui";
+import { Alert, Badge, Btn, Card, Loading, PRIORITY_HEX, PriorityBadge, SlaTimer, Stepper, formatEta, timeAgo } from "@/components/ui";
 import { usePoll } from "@/components/usePoll";
 import { useT } from "@/lib/i18n";
 import { forgetMyCase, keyFor } from "@/lib/localCases";
@@ -17,6 +17,7 @@ import type { PublicCase } from "@/lib/views";
 
 interface Detail {
   case: PublicCase;
+  exact?: boolean;
   private?: {
     reporterName: string;
     reporterContact: string;
@@ -29,6 +30,9 @@ interface Detail {
   } | null;
 }
 
+const STALE_MS = 90_000;
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
 export default function Track() {
   const { id } = useParams<{ id: string }>();
   const t = useT();
@@ -37,7 +41,8 @@ export default function Track() {
   const [eta, setEta] = useState<RouteInfo | null>(null);
   const [key, setKey] = useState<string | null>(null);
   const [erased, setErased] = useState(false);
-  const { data, error, loading, reload } = usePoll<Detail>(staff ? `/api/console/cases/${id}` : `/api/reports/${id}`, 4000);
+  const url = staff ? `/api/console/cases/${id}` : key ? `/api/reports/${id}?key=${encodeURIComponent(key)}` : `/api/reports/${id}`;
+  const { data, error, loading, reload } = usePoll<Detail>(url, 3000);
 
   // The private reporter key travels in the URL fragment (never sent to servers) or comes from this device's saved reports.
   useEffect(() => {
@@ -53,7 +58,15 @@ export default function Track() {
   if (!data) return <Card>Case <b className="font-mono">{id}</b> was not found. Check the ID and try again.</Card>;
   const c = data.case;
   const priv = data.private;
-  const enRoute = !!c.responder && c.accepted && (c.status === "assigned" || c.status === "rescue");
+  const trip = c.trip;
+  const live = c.live;
+  const liveFresh = !!live && now - live.at < STALE_MS;
+  const exact = !!live?.exact;
+  const onScene = !!trip?.arrivedAt || !!trip?.reachedAnimalAt;
+  const inField = !!c.responder && c.accepted && (c.status === "assigned" || c.status === "rescue");
+  // Route from the rescuer's REAL position when they share it; otherwise an estimate from their base.
+  const routeFrom: [number, number] | null = inField && !onScene ? (live && trip?.active ? [r3(live.lat), r3(live.lng)] : c.responder ? [c.responder.lat, c.responder.lng] : null) : null;
+  const liveRoute = !!(live && trip?.active);
 
   async function sendReporter(text: string): Promise<string | null> {
     const r = await fetch(`/api/reports/${id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, text }) });
@@ -81,6 +94,28 @@ export default function Track() {
     }
   }
 
+  // ---- the one-line "where are we now" banner ----
+  const who = c.responder?.name ?? "";
+  const latest = c.treatments[c.treatments.length - 1];
+  let banner: { tone: "blue" | "green" | "amber" | "slate"; text: string; sub?: string } | null = null;
+  if (c.status === "closed") banner = { tone: "slate", text: t("trk.j.done") };
+  else if (c.status === "recovery") banner = { tone: "green", text: t("trk.j.recovery"), sub: latest ? `${t("trk.recov")}: ${latest.recovery}` : undefined };
+  else if (c.status === "shelter") banner = { tone: "green", text: t("stage.shelter") };
+  else if (c.status === "treatment") banner = { tone: "green", text: c.receivedAt ? t("trk.j.received", { vet: c.vet?.name ?? "" }) : t("trk.j.care", { vet: c.vet?.name ?? "" }), sub: latest ? `${t("trk.recov")}: ${latest.recovery}` : undefined };
+  else if (trip?.reachedAnimalAt) banner = { tone: "green", text: t("trk.j.with") };
+  else if (trip?.arrivedAt) banner = { tone: "green", text: t("trk.j.arrived") };
+  else if (c.status === "rescue" || (c.accepted && trip?.active)) banner = { tone: "blue", text: t("trk.j.enroute", { name: who }), sub: eta ? t("trk.help", { m: formatEta(eta.durationMin) }) : undefined };
+  else if (c.accepted) banner = { tone: "blue", text: t("trk.j.assigned", { name: who }) };
+  else banner = { tone: "amber", text: t("trk.j.waiting") };
+
+  const journey = [
+    { label: t("trk.s1"), at: trip?.startedAt },
+    { label: t("trk.s2"), at: trip?.arrivedAt },
+    { label: t("trk.s3"), at: trip?.reachedAnimalAt },
+    { label: t("trk.s4"), at: c.receivedAt },
+  ];
+  const tone = { blue: "border-blue-200 bg-blue-50 text-blue-900", green: "border-leaf-200 bg-leaf-50 text-leaf-900", amber: "border-amber-200 bg-amber-50 text-amber-900", slate: "border-slate-200 bg-slate-50 text-slate-800" }[banner.tone];
+
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <div className="space-y-4 lg:col-span-2">
@@ -95,7 +130,36 @@ export default function Track() {
             {c.species} · {c.type} · {timeAgo(c.createdAt, now)} {c.landmark && `· ${c.landmark}`}
           </p>
         </div>
+
+        <div className={`rounded-2xl border p-4 ${tone}`} role="status" aria-live="polite">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white/70">
+              {c.status === "treatment" || c.status === "recovery" ? <Stethoscope className="h-5 w-5" /> : <Navigation className="h-5 w-5" />}
+            </span>
+            <div className="min-w-0">
+              <div className="text-base font-bold">{banner.text}</div>
+              {banner.sub && <div className="text-sm opacity-90">{banner.sub}</div>}
+              {liveFresh && inField && !onScene && live && <div className="mt-0.5 text-xs opacity-80">{t("trk.updated", { t: timeAgo(live.at, now) })}{!exact ? ` · ${t("trk.blurred")}` : ""}</div>}
+              {trip?.active && live && !liveFresh && <div className="mt-0.5 text-xs opacity-80">{t("trk.updated", { t: timeAgo(live.at, now) })}</div>}
+            </div>
+          </div>
+        </div>
+
         <Stepper status={c.status} />
+
+        {trip && (
+          <Card className="!p-4">
+            <ol className="grid gap-3 sm:grid-cols-4">
+              {journey.map((j) => (
+                <li key={j.label} className="flex items-start gap-2 text-sm">
+                  {j.at ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-leaf-600" /> : <Circle className="mt-0.5 h-4 w-4 shrink-0 text-slate-300" />}
+                  <span><span className={j.at ? "font-semibold" : "text-slate-400"}>{j.label}</span>{j.at && <span className="block text-xs text-ink-500">{new Date(j.at).toLocaleTimeString()}</span>}</span>
+                </li>
+              ))}
+            </ol>
+          </Card>
+        )}
+
         {c.escalatedToAuthority && !c.accepted && (
           <p className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">This case was escalated to the authorities because no NGO could respond in time.</p>
         )}
@@ -111,6 +175,30 @@ export default function Track() {
             <dd><Link className="font-mono text-leaf-700 underline" href={`/animal/${c.animalId}`}>{c.animalId}</Link></dd>
           </dl>
         </Card>
+
+        {(c.treatments.length > 0 || c.status === "treatment" || c.status === "recovery") && (
+          <Card>
+            <h2 className="mb-3 flex items-center gap-2 font-bold"><ClipboardPlus className="h-4 w-4 text-leaf-700" /> {t("trk.care")}{c.vet && <span className="text-sm font-normal text-ink-500">· {c.vet.name}</span>}</h2>
+            {c.treatments.length === 0 ? (
+              <p className="text-sm text-ink-500">{t("trk.care.none")}</p>
+            ) : (
+              <ul className="space-y-3">
+                {[...c.treatments].reverse().map((tr, i) => (
+                  <li key={i} className="rounded-xl bg-slate-50 p-3 text-sm">
+                    <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-ink-500">
+                      {new Date(tr.at).toLocaleString()}
+                      <Badge tone={tr.recovery === "critical" ? "red" : tr.recovery === "recovered" ? "green" : "amber"}>{t("trk.recov")}: {tr.recovery}</Badge>
+                    </div>
+                    <div><b>{t("trk.diag")}:</b> {tr.diagnosis}</div>
+                    {tr.treatment && <div><b>{t("trk.treat")}:</b> {tr.treatment}</div>}
+                    {tr.medicines && <div className="flex items-start gap-1.5"><Pill className="mt-0.5 h-3.5 w-3.5 shrink-0 text-leaf-700" /><span><b>{t("trk.meds")}:</b> {tr.medicines}</span></div>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        )}
+
         {priv && (
           <Card className="border-amber-300 bg-amber-50">
             <h2 className="mb-1 font-bold">Reporter (staff only)</h2>
@@ -152,23 +240,30 @@ export default function Track() {
         )}
         {erased && <Alert tone="success">{t("erase.done")}</Alert>}
       </div>
-      <div className="space-y-4">
-        {enRoute && eta && (
+
+      <div className="space-y-4 lg:sticky lg:top-24 lg:self-start">
+        {routeFrom && eta && (
           <div className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm">
             <span className="text-2xl" aria-hidden>🚑</span>
-            <div><div className="font-bold text-blue-900">{t("trk.help", { m: formatEta(eta.durationMin) })}</div><div className="text-xs text-blue-800">{t("trk.etaSub", { km: eta.distanceKm.toFixed(1), name: c.responder?.name ?? "" })}</div></div>
+            <div>
+              <div className="font-bold text-blue-900">{t("trk.help", { m: formatEta(eta.durationMin) })}</div>
+              <div className="text-xs text-blue-800">{t("trk.etaSub", { km: eta.distanceKm.toFixed(1), name: liveRoute ? "the rescuer" : (c.responder?.name ?? "") })}</div>
+              {!liveRoute && <div className="mt-0.5 text-[11px] text-blue-700">{t("trk.estimated")}</div>}
+            </div>
           </div>
         )}
         <Map
           center={[c.lat, c.lng]}
           zoom={15}
-          height={300}
-          fitKey={enRoute ? `${c.id}-route` : undefined}
-          route={enRoute && c.responder ? { from: [c.responder.lat, c.responder.lng], to: [c.lat, c.lng] } : null}
+          height={340}
+          fitKey={routeFrom ? `${c.id}-route` : undefined}
+          route={routeFrom ? { from: routeFrom, to: [c.lat, c.lng] } : null}
           onRoute={setEta}
+          liveMarker={live && trip?.active && inField ? { lat: live.lat, lng: live.lng, label: "Rescuer (live)", stale: !liveFresh } : null}
+          trail={live?.exact ? c.trail : undefined}
           markers={[
             { lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], pulse: c.status !== "closed", label: "Animal location", sub: c.landmark || c.species },
-            ...(c.responder ? [{ kind: "org" as const, icon: "paw", lat: c.responder.lat, lng: c.responder.lng, color: "#157c52", label: c.responder.name, sub: "Rescue team" }] : []),
+            ...(c.responder && !(live && trip?.active) ? [{ kind: "org" as const, icon: "paw", lat: c.responder.lat, lng: c.responder.lng, color: "#157c52", label: c.responder.name, sub: "Rescue team base" }] : []),
           ]}
         />
         <Card>
