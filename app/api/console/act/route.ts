@@ -5,7 +5,11 @@ import {
   addTreatment,
   advanceCase,
   assignResources,
+  confirmReached,
   declineCase,
+  markReceived,
+  startTrip,
+  stopTrip,
   rejectOrg,
   runEscalation,
   setOrgAvailable,
@@ -202,8 +206,28 @@ export async function POST(req: Request) {
           if (!allowed) throw new HttpError("denied", 403);
           const outcome = b.outcome === "shelter" || b.outcome === "release" ? (b.outcome as Outcome) : undefined;
           next = advanceCase(st, caseId, isAdmin ? "Admin" : session.name, now, outcome);
+          // Starting the rescue also starts live location sharing, so the reporter can watch the rescuer arrive.
+          if (isNgo && c.status === "assigned" && next.cases.find((x) => x.id === caseId)?.status === "rescue") {
+            next = startTrip(next, caseId, session.name, now);
+          }
           break;
         }
+        case "startTrip":
+          if (!isNgo) throw new HttpError("denied", 403);
+          next = startTrip(st, caseId, session.name, now);
+          break;
+        case "confirmReached":
+          if (!isNgo) throw new HttpError("denied", 403);
+          next = confirmReached(st, caseId, session.name, now);
+          break;
+        case "stopTrip":
+          if (!isNgo) throw new HttpError("denied", 403);
+          next = stopTrip(st, caseId);
+          break;
+        case "received":
+          if (!isVet) throw new HttpError("denied", 403);
+          next = markReceived(st, caseId, session.orgId, now);
+          break;
         case "message": {
           const ok = isAdmin || (isNgo && c.accepted) || isVet;
           if (!ok) throw new HttpError("denied", 403);
