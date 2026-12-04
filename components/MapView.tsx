@@ -39,6 +39,10 @@ interface Props {
   onRoute?: (r: RouteInfo | null) => void;
   /** zoom to show all markers; re-fits whenever this key changes */
   fitKey?: string;
+  /** the responder's live position; updated in place so it glides along the road */
+  liveMarker?: { lat: number; lng: number; label?: string; stale?: boolean } | null;
+  /** breadcrumb trail of where the responder has been: [lat, lng][] */
+  trail?: [number, number][];
 }
 
 // Tile decoding runs in a worker served as a static file (see scripts/copy-maplibre-worker.mjs).
@@ -86,6 +90,7 @@ const ICONS: Record<string, string> = {
   paw: svg(`<circle cx="11" cy="4" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="20" cy="16" r="2"/><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"/>`),
   vet: svg(`<path d="M11 2v2"/><path d="M5 2v2"/><path d="M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1"/><path d="M8 15a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/>`),
   home: svg(`<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`),
+  van: svg(`<path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/>`),
   gov: svg(`<line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/>`),
 };
 
@@ -170,6 +175,8 @@ export default function MapView({
   route,
   onRoute,
   fitKey,
+  liveMarker,
+  trail,
 }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
@@ -180,6 +187,9 @@ export default function MapView({
   const latest = useRef({ heat, accuracy, onPick, onRoute });
   latest.current = { heat, accuracy, onPick, onRoute };
   const fitted = useRef<string | null>(null);
+  const trailData = useRef<GeoJSON.FeatureCollection>(empty);
+  const livePin = useRef<maplibregl.Marker | null>(null);
+  const routeFitted = useRef(false);
 
   /** (Re)create overlay sources/layers. Called on every style load because switching basemaps wipes them. */
   function syncOverlays() {
@@ -224,6 +234,9 @@ export default function MapView({
     upsert("jr-acc", accData, [
       { id: "jr-acc-fill", type: "fill", source: "jr-acc", paint: { "fill-color": "#1a73e8", "fill-opacity": 0.15 } },
       { id: "jr-acc-line", type: "line", source: "jr-acc", paint: { "line-color": "#1a73e8", "line-width": 1.5, "line-opacity": 0.6 } },
+    ]);
+    upsert("jr-trail", trailData.current, [
+      { id: "jr-trail-line", type: "line", source: "jr-trail", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#0b57d0", "line-width": 3, "line-opacity": 0.55, "line-dasharray": [1.5, 1.5] } },
     ]);
     upsert("jr-route", routeData.current, [
       { id: "jr-route-casing", type: "line", source: "jr-route", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": 9 } },
@@ -277,6 +290,8 @@ export default function MapView({
       pins.current = [];
       pickPin.current?.remove();
       pickPin.current = null;
+      livePin.current?.remove();
+      livePin.current = null;
       m.remove();
       map.current = null;
     };
@@ -361,6 +376,41 @@ export default function MapView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [center[0], center[1], key, markers.length, pickKey]);
 
+  // ---- live responder marker + trail: updated in place so the marker glides instead of flickering ----
+  const liveKey = liveMarker ? `${liveMarker.lat},${liveMarker.lng},${liveMarker.stale ? 1 : 0}` : "";
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    if (!liveMarker) {
+      livePin.current?.remove();
+      livePin.current = null;
+      return;
+    }
+    if (!livePin.current) {
+      const el = document.createElement("div");
+      el.className = "jr-live";
+      el.setAttribute("role", "img");
+      el.innerHTML = `<span class="jr-live-ring"></span><span class="jr-live-core">${ICONS.van}</span>`;
+      livePin.current = new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([liveMarker.lng, liveMarker.lat]).addTo(m);
+    } else {
+      livePin.current.setLngLat([liveMarker.lng, liveMarker.lat]);
+    }
+    const el = livePin.current.getElement();
+    el.classList.toggle("jr-live-stale", !!liveMarker.stale);
+    el.setAttribute("aria-label", liveMarker.label ?? "Rescuer");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveKey]);
+
+  const trailKey = trail && trail.length ? `${trail.length}:${trail[trail.length - 1].join(",")}` : "";
+  useEffect(() => {
+    trailData.current =
+      trail && trail.length > 1
+        ? { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: trail.map((p) => [p[1], p[0]]) } }] }
+        : empty;
+    (map.current?.getSource("jr-trail") as maplibregl.GeoJSONSource | undefined)?.setData(trailData.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trailKey]);
+
   // ---- driving route ----
   const rk = route ? `${route.from.join(",")}|${route.to.join(",")}` : "";
   useEffect(() => {
@@ -374,6 +424,7 @@ export default function MapView({
     };
     if (!route) {
       apply([]);
+      routeFitted.current = false;
       latest.current.onRoute?.(null);
       return;
     }
@@ -384,9 +435,12 @@ export default function MapView({
         if (!d.route) throw new Error("no route");
         apply(d.route.geometry);
         latest.current.onRoute?.({ distanceKm: d.route.distanceKm, durationMin: d.route.durationMin });
-        const b = new maplibregl.LngLatBounds(d.route.geometry[0], d.route.geometry[0]);
-        d.route.geometry.forEach((p) => b.extend(p));
-        m.fitBounds(b, { padding: 60, maxZoom: 15, duration: 600 });
+        if (!routeFitted.current) {
+          routeFitted.current = true;
+          const b = new maplibregl.LngLatBounds(d.route.geometry[0], d.route.geometry[0]);
+          d.route.geometry.forEach((p) => b.extend(p));
+          m.fitBounds(b, { padding: 60, maxZoom: 15, duration: 600 });
+        }
       })
       .catch((e) => {
         if (e?.name === "AbortError") return;
