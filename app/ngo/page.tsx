@@ -1,11 +1,12 @@
 "use client";
-import { Activity, CheckCircle2, Clock, Compass, Inbox, MapPinned, MessageCircle, Save, Siren, Truck, Users } from "lucide-react";
+import { Activity, CheckCircle2, Clock, Compass, Flag, Inbox, MapPinned, MessageCircle, Navigation, Pause, Radio, Save, Siren, Truck, Users } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import Guard from "@/components/Guard";
 import Map from "@/components/Map";
 import type { RouteInfo } from "@/components/MapView";
 import { useStore } from "@/components/Store";
+import { useLiveShare, type LiveShare } from "@/components/useLiveShare";
 import TagInput from "@/components/TagInput";
 import { Alert, Badge, Btn, Card, CaseLink, Empty, PRIORITY_HEX, PageHeader, PriorityBadge, SectionTitle, SlaTimer, Stat, Stepper, formatEta, timeAgo } from "@/components/ui";
 import { canAdvance } from "@/lib/engine";
@@ -15,7 +16,48 @@ import type { Case, Org } from "@/lib/types";
 
 const SPECIES = ["dog", "cat", "cow", "buffalo", "horse", "bird", "monkey", "snake", "wildlife", "other", "all"];
 
-function ActiveCase({ c, org, onRoute, selected }: { c: Case; org: Org; onRoute: () => void; selected: boolean }) {
+function ago(ms: number, now: number) {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  return s < 60 ? `${s}s ago` : `${Math.round(s / 60)} min ago`;
+}
+
+/** Live-location controls for a case: share GPS so the reporter can watch the rescuer arrive. */
+function TripPanel({ c, share, run, now }: { c: Case; share: LiveShare; run: (b: Record<string, unknown>) => Promise<void>; now: number }) {
+  const trip = c.trip;
+  const distM = share.pos ? Math.round(haversineKm(share.pos.lat, share.pos.lng, c.lat, c.lng) * 1000) : null;
+  if (!trip?.active) {
+    return (
+      <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm">
+        <Navigation className="h-5 w-5 shrink-0 text-blue-700" />
+        <div className="min-w-0 flex-1 text-blue-900">{trip ? "Live location is paused." : "Share your live location so the reporter can watch you arrive."}</div>
+        <Btn size="sm" onClick={() => run({ action: "startTrip", caseId: c.id })}><Radio className="h-3.5 w-3.5" /> {trip ? "Resume sharing" : "Start sharing"}</Btn>
+      </div>
+    );
+  }
+  const reached = !!trip.reachedAnimalAt;
+  return (
+    <div className="mt-4 space-y-2.5 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="relative flex h-2.5 w-2.5"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-500 opacity-70" /><span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-blue-600" /></span>
+        <b className="text-blue-900">
+          {share.status === "denied" ? "Location blocked" : share.status === "unsupported" ? "GPS not available" : share.status === "error" ? "Waiting for GPS…" : "Sharing live location"}
+        </b>
+        {share.lastSent > 0 && <span className="text-xs text-blue-800">· updated {ago(share.lastSent, now)}</span>}
+        {distM !== null && !trip.reachedAnimalAt && <span className="rounded-md bg-white px-2 py-0.5 font-mono text-xs font-semibold text-blue-900">{distM >= 1000 ? `${(distM / 1000).toFixed(1)} km` : `${distM} m`} to the animal</span>}
+        {trip.arrivedAt && <span className="rounded-md bg-leaf-100 px-2 py-0.5 text-xs font-semibold text-leaf-800">Arrived (GPS)</span>}
+        {reached && <span className="rounded-md bg-leaf-600 px-2 py-0.5 text-xs font-semibold text-white">With the animal</span>}
+      </div>
+      {share.status === "denied" && <p className="text-xs font-medium text-red-700">Allow location for this site in your browser settings, then reload. Without it the reporter only sees an estimated route.</p>}
+      <div className="flex flex-wrap gap-2">
+        {!reached && <Btn size="sm" onClick={() => run({ action: "confirmReached", caseId: c.id })}><Flag className="h-3.5 w-3.5" /> I&apos;ve reached the animal</Btn>}
+        <Btn size="sm" variant="ghost" onClick={() => run({ action: "stopTrip", caseId: c.id })}><Pause className="h-3.5 w-3.5" /> Pause sharing</Btn>
+      </div>
+      <p className="text-[11px] text-blue-800/80">Keep this page open while travelling: browsers pause location updates in background tabs. Sharing stops automatically when you hand the animal to a vet.</p>
+    </div>
+  );
+}
+
+function ActiveCase({ c, org, onRoute, selected, share }: { c: Case; org: Org; onRoute: () => void; selected: boolean; share: LiveShare }) {
   const { act, now } = useStore();
   const [err, setErr] = useState("");
   const run = async (body: Record<string, unknown>) => {
@@ -39,6 +81,7 @@ function ActiveCase({ c, org, onRoute, selected }: { c: Case; org: Org; onRoute:
         <p className="mb-3 text-xs text-ink-500">Reporter: <b>{c.reporterName || "Anonymous"}</b> · <a className="font-mono underline" href={`tel:${c.reporterContact}`}>{c.reporterContact}</a>{c.landmark ? ` · ${c.landmark}` : ""}</p>
       )}
       <Stepper status={c.status} />
+      {(c.status === "assigned" || c.status === "rescue") && <TripPanel c={c} share={share} run={run} now={now} />}
       {(c.status === "assigned" || c.status === "rescue") && (
         <div className="mt-4 grid gap-2 sm:grid-cols-3">
           <select aria-label="Rescuer" value={rescuer} onChange={(e) => setRescuer(e.target.value)}>
@@ -131,6 +174,8 @@ function Dashboard({ orgId }: { orgId: string }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [eta, setEta] = useState<RouteInfo | null>(null);
   const org = state.orgs.find((o) => o.id === orgId);
+  const tripIds = state.cases.filter((c) => c.orgId === orgId && c.accepted && c.trip?.active && (c.status === "assigned" || c.status === "rescue")).map((c) => c.id);
+  const share = useLiveShare(tripIds);
   if (!org) return <Empty>Loading your organisation…</Empty>;
 
   if (!org.verified) {
@@ -212,7 +257,7 @@ function Dashboard({ orgId }: { orgId: string }) {
           </section>
           <section>
             <SectionTitle count={active.length}>Active rescues</SectionTitle>
-            {active.length === 0 ? <Empty icon={Activity}>No active rescues right now.</Empty> : <div className="space-y-3">{active.map((c) => <ActiveCase key={c.id} c={c} org={org} selected={selected === c.id} onRoute={() => toggle(c.id)} />)}</div>}
+            {active.length === 0 ? <Empty icon={Activity}>No active rescues right now.</Empty> : <div className="space-y-3">{active.map((c) => <ActiveCase key={c.id} c={c} org={org} selected={selected === c.id} onRoute={() => toggle(c.id)} share={share} />)}</div>}
           </section>
           <section>
             <SectionTitle count={done.length}>Completed</SectionTitle>
@@ -234,8 +279,9 @@ function Dashboard({ orgId }: { orgId: string }) {
             zoom={12}
             height={480}
             fitKey={target ? undefined : "ngo"}
-            route={target ? { from: [org.lat, org.lng], to: [target.lat, target.lng] } : null}
+            route={target ? { from: share.pos && target.trip?.active ? [Math.round(share.pos.lat * 1000) / 1000, Math.round(share.pos.lng * 1000) / 1000] : [org.lat, org.lng], to: [target.lat, target.lng] } : null}
             onRoute={setEta}
+            liveMarker={share.pos && tripIds.length ? { lat: share.pos.lat, lng: share.pos.lng, label: "You" } : null}
             markers={[
               { kind: "org", icon: "paw", lat: org.lat, lng: org.lng, color: "#157c52", label: "Your base", sub: org.name },
               ...state.cases.filter((c) => c.status !== "closed").map((c) => ({ lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], pulse: c.priority === "critical" && !c.accepted, label: `${c.id} · ${c.priority}`, sub: `${c.species} · ${c.status}`, href: `/track/${c.id}` })),
