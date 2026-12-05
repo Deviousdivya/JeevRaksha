@@ -42,7 +42,7 @@ export function verifyToken(token: string | undefined, now = Date.now()): StaffS
   try {
     const d = JSON.parse(Buffer.from(payload, "base64url").toString());
     if (typeof d.exp !== "number" || d.exp < now) return null;
-    if (!["ngo", "vet", "admin"].includes(d.role) || typeof d.orgId !== "string" || typeof d.name !== "string") return null;
+    if (!["ngo", "vet", "volunteer", "admin"].includes(d.role) || typeof d.orgId !== "string" || typeof d.name !== "string") return null;
     if (typeof d.userId !== "string" || typeof d.email !== "string") return null;
     return { role: d.role, orgId: d.orgId, name: d.name, userId: d.userId, email: d.email, iat: typeof d.iat === "number" ? d.iat : 0 };
   } catch {

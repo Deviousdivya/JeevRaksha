@@ -2,8 +2,8 @@ export type IncidentType = "injured" | "trapped" | "sick" | "attacked" | "abando
 export type Priority = "critical" | "high" | "medium" | "low";
 export type CaseStatus = "reported" | "assigned" | "rescue" | "treatment" | "recovery" | "shelter" | "closed";
 export type Outcome = "shelter" | "release";
-export type OrgKind = "ngo" | "vet" | "shelter" | "authority";
-export type Role = "citizen" | "ngo" | "vet" | "admin";
+export type OrgKind = "ngo" | "vet" | "shelter" | "authority" | "volunteer";
+export type Role = "citizen" | "ngo" | "vet" | "volunteer" | "admin";
 
 export interface Org {
   id: string;
@@ -28,6 +28,10 @@ export interface Org {
   createdAt?: number;
   /** sample organisation shipped with the demo dataset */
   demo?: boolean;
+  /** volunteers: how far they are willing to travel (km) */
+  radiusKm?: number;
+  /** volunteers: can transport an animal */
+  hasVehicle?: boolean;
 }
 
 export interface TimelineEvent {
@@ -97,6 +101,33 @@ export interface Case {
   trip?: Trip;
   /** vet confirmed the animal arrived at the clinic */
   receivedAt?: number;
+  /** the community volunteer currently helping, if any */
+  volunteer?: VolunteerClaim;
+  /** the case has been opened to nearby community volunteers */
+  broadcast?: Broadcast;
+  /** last time the reporter pushed for more help (rate limit) */
+  nudgedAt?: number;
+}
+
+export interface VolunteerClaim {
+  orgId: string;
+  name: string;
+  claimedAt: number;
+  updatedAt: number;
+  status: "claimed" | "en_route" | "on_scene" | "helped";
+  note?: string;
+}
+
+export interface Broadcast {
+  at: number;
+  radiusKm: number;
+  /** volunteer org ids that were alerted */
+  notified: string[];
+  /** volunteers who released the case: never alerted again for it */
+  excluded: string[];
+  /** volunteers already emailed about this case */
+  emailed?: string[];
+  reason: string;
 }
 
 export interface LiveFix {
@@ -111,6 +142,8 @@ export interface LiveFix {
 
 export interface Trip {
   active: boolean;
+  /** who is travelling: the responding NGO or a community volunteer */
+  by?: "ngo" | "volunteer";
   phase: "en_route" | "on_scene";
   startedAt: number;
   /** auto-detected: GPS came within range of the animal */
@@ -168,6 +201,8 @@ export interface AppState {
   audit: AuditEntry[];
   /** active (accepted, not closed) case count per responder; server-populated for dispatch */
   load?: Record<string, number>;
+  /** active community-volunteer claims per volunteer org; server-populated */
+  volunteerLoad?: Record<string, number>;
 }
 
 export interface Session {

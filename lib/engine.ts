@@ -5,6 +5,7 @@ import { priorityFromScore, triage } from "./triage.ts";
 import type {
   AiAssessment,
   LiveFix,
+  Org,
   AppState,
   AuditEntry,
   Case,
@@ -126,6 +127,7 @@ export function submitCase(s: AppState, input: NewCaseInput, now: number): { sta
     );
   }
   next = audit(next, "citizen", "case.create", `${id} (${input.type}, ${input.species})`, now);
+  if (base.escalatedToAuthority) next = broadcastToVolunteers(next, id, BROADCAST_TIERS[0], "No verified NGO covers this area", now);
   return { state: next, caseId: id };
 }
 
@@ -170,7 +172,9 @@ function reoffer(s: AppState, c: Case, now: number, reason: string, actor: strin
   }));
   n = notify(n, "admin", c.id, `Case ${c.id} (${c.priority}) escalated to authority - no NGO accepted`, now);
   n = notify(n, `citizen:${c.id}`, c.id, "Your case has been escalated to the authorities for urgent attention.", now);
-  return audit(n, actor, "case.escalate_authority", c.id, now);
+  n = audit(n, actor, "case.escalate_authority", c.id, now);
+  // The ladder never stops at "no NGO": nearby community volunteers are alerted in parallel.
+  return broadcastToVolunteers(n, c.id, BROADCAST_TIERS[0], "No NGO accepted in time", now);
 }
 
 export function declineCase(s: AppState, caseId: string, orgId: string, now: number): AppState {
@@ -294,7 +298,8 @@ export function setOrgVerified(s: AppState, orgId: string, verified: boolean, ac
   const org = s.orgs.find((o) => o.id === orgId);
   if (!org) return s;
   let n: AppState = { ...s, orgs: s.orgs.map((o) => (o.id === orgId ? { ...o, verified, rejected: false, reviewNote: note || o.reviewNote } : o)) };
-  n = notify(n, `org:${orgId}`, "", verified ? "Your organisation has been approved. You can now receive cases." : "Your verification was revoked.", now);
+  const okText = org.kind === "volunteer" ? "You are now a verified volunteer: you can help with more kinds of cases." : "Your organisation has been approved. You can now receive cases.";
+  n = notify(n, `org:${orgId}`, "", verified ? okText : "Your verification was revoked.", now);
   return audit(n, actor, verified ? "org.approve" : "org.revoke", org.name, now);
 }
 
@@ -312,6 +317,8 @@ export interface OrgProfileUpdate {
   species?: string[];
   phone?: string;
   address?: string;
+  radiusKm?: number;
+  hasVehicle?: boolean;
 }
 
 export function updateOrgProfile(s: AppState, orgId: string, p: OrgProfileUpdate, actor: string, now: number): AppState {
@@ -332,6 +339,9 @@ export function setOrgAvailable(s: AppState, orgId: string, available: boolean, 
 export function runEscalation(s: AppState, now: number, slaFor: (c: Case) => number): AppState {
   let n = s;
   for (const c of s.cases) {
+    if (c.volunteer?.status === "claimed" && c.status !== "closed" && now - c.volunteer.claimedAt > CLAIM_TIMEOUT_MS) {
+      n = volunteerStep(n, c.id, c.volunteer.orgId, "release", "No progress after claiming", now, "system");
+    }
     if (c.status !== "reported" || c.accepted || c.escalatedToAuthority) continue;
     if (now - c.offeredAt < slaFor(c) * 60_000) continue;
     const fresh = n.cases.find((x) => x.id === c.id);
@@ -481,13 +491,15 @@ export const ARRIVE_RADIUS_M = 80;
 const MAX_TRAIL = 120;
 
 /** The rescuer starts (or resumes) sharing their live location for a case. */
-export function startTrip(s: AppState, caseId: string, actor: string, now: number): AppState {
+export function startTrip(s: AppState, caseId: string, actor: string, now: number, by: "ngo" | "volunteer" = "ngo"): AppState {
   const c = s.cases.find((x) => x.id === caseId);
-  if (!c || !c.accepted || (c.status !== "assigned" && c.status !== "rescue") || c.trip?.active) return s;
+  if (!c || c.trip?.active || c.status === "closed") return s;
+  const ok = by === "ngo" ? c.accepted && (c.status === "assigned" || c.status === "rescue") : !!c.volunteer;
+  if (!ok) return s;
   const first = !c.trip;
   let n = patchCase(s, caseId, (x) => ({
     ...x,
-    trip: { phase: "en_route", startedAt: now, trail: [], ...x.trip, active: true },
+    trip: { phase: "en_route", startedAt: now, trail: [], by, ...x.trip, active: true },
     timeline: first ? [...x.timeline, { at: now, status: "note", text: `${actor} started the trip to the animal`, by: actor }] : x.timeline,
   }));
   if (first) n = notify(n, `citizen:${caseId}`, caseId, `${actor} is on the way to the animal.`, now);
@@ -500,7 +512,8 @@ export function startTrip(s: AppState, caseId: string, actor: string, now: numbe
  */
 export function recordLocation(s: AppState, caseId: string, raw: LiveFix, now: number): AppState {
   const c = s.cases.find((x) => x.id === caseId);
-  if (!c || !c.trip?.active || (c.status !== "assigned" && c.status !== "rescue")) return s;
+  if (!c || !c.trip?.active || c.status === "closed") return s;
+  if (c.trip.by !== "volunteer" && c.status !== "assigned" && c.status !== "rescue") return s;
   if (!Number.isFinite(raw.lat) || !Number.isFinite(raw.lng) || Math.abs(raw.lat) > 90 || Math.abs(raw.lng) > 180) return s;
   const fix: LiveFix = {
     lat: raw.lat,
@@ -539,7 +552,8 @@ export function recordLocation(s: AppState, caseId: string, raw: LiveFix, now: n
 /** The rescuer confirms they are physically with the animal. */
 export function confirmReached(s: AppState, caseId: string, actor: string, now: number): AppState {
   const c = s.cases.find((x) => x.id === caseId);
-  if (!c || !c.trip || c.trip.reachedAnimalAt || (c.status !== "assigned" && c.status !== "rescue")) return s;
+  if (!c || !c.trip || c.trip.reachedAnimalAt || c.status === "closed") return s;
+  if (c.trip.by !== "volunteer" && c.status !== "assigned" && c.status !== "rescue") return s;
   let n = patchCase(s, caseId, (x) => ({
     ...x,
     trip: { ...x.trip!, phase: "on_scene", arrivedAt: x.trip!.arrivedAt ?? now, reachedAnimalAt: now },
@@ -568,4 +582,186 @@ export function markReceived(s: AppState, caseId: string, vetId: string, now: nu
   }));
   n = notify(n, `citizen:${caseId}`, caseId, `The animal has arrived at ${vet.name} and is being examined.`, now);
   return audit(n, vet.name, "case.received", caseId, now);
+}
+
+// ------------------------------------------------------------------ community volunteers (the backup when no NGO responds)
+
+/** Radius tiers (km) for opening a case to volunteers; the reporter or an admin can widen to the next tier. */
+export const BROADCAST_TIERS = [10, 25, 40];
+export const MAX_ACTIVE_CLAIMS = 2;
+/** A claim with no "on my way" within this time is released and re-broadcast, so a ghost claim never blocks help. */
+export const CLAIM_TIMEOUT_MS = 15 * 60_000;
+
+const HAZARD_SPECIES = ["snake", "wildlife", "monkey", "buffalo", "cow", "horse"];
+const HAZARD_TEXT = /rabi|aggressive|biting|bite|venom|poison|electr|snake/i;
+
+/**
+ * Safety gate. Anyone can volunteer, but unverified volunteers are only offered cases a layperson can safely
+ * attend: small domestic animals and birds, nothing venomous, large, wild or aggressive. Verified volunteers
+ * (approved by an administrator) get the wider set.
+ */
+export function volunteerAllowed(c: Pick<Case, "species" | "description">, v: Org): boolean {
+  if (v.kind !== "volunteer" || !v.available) return false;
+  const sp = c.species.toLowerCase();
+  const hazardous = HAZARD_SPECIES.includes(sp) || HAZARD_TEXT.test(c.description);
+  if (hazardous && !v.verified) return false;
+  return v.species.includes("all") || v.species.includes(sp) || (sp === "other" && v.species.length > 0);
+}
+
+export function eligibleVolunteers(c: Case, orgs: Org[], radiusKm: number, exclude: string[] = []): { org: Org; km: number }[] {
+  return orgs
+    .filter((o) => o.kind === "volunteer" && !exclude.includes(o.id) && volunteerAllowed(c, o))
+    .map((org) => ({ org, km: haversineKm(c.lat, c.lng, org.lat, org.lng) }))
+    .filter((v) => v.km <= Math.min(radiusKm, v.org.radiusKm ?? 15))
+    .sort((a, b) => a.km - b.km);
+}
+
+const firstName = (n: string) => n.trim().split(/\s+/)[0] || "A volunteer";
+
+/** Alert nearby community volunteers. Idempotent: only newly in-range volunteers are alerted when the radius widens. */
+export function broadcastToVolunteers(s: AppState, caseId: string, radiusKm: number, reason: string, now: number, actor = "system"): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c || c.status === "closed" || c.accepted) return s;
+  if (c.volunteer && c.volunteer.status !== "helped") return s;
+  const prev = c.broadcast;
+  const list = eligibleVolunteers(c, s.orgs, radiusKm, prev?.excluded ?? []);
+  const already = new Set(prev?.notified ?? []);
+  const fresh = list.filter((v) => !already.has(v.org.id));
+  const widened = !prev || radiusKm > prev.radiusKm;
+  if (!widened && fresh.length === 0) return s;
+  const radius = Math.max(prev?.radiusKm ?? 0, radiusKm);
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    broadcast: { at: now, radiusKm: radius, notified: [...(prev?.notified ?? []), ...fresh.map((v) => v.org.id)], excluded: prev?.excluded ?? [], reason },
+    timeline: [
+      ...x.timeline,
+      {
+        at: now,
+        status: "escalated",
+        text: fresh.length ? `Opened to community volunteers within ${radius} km - ${fresh.length} nearby volunteer${fresh.length === 1 ? "" : "s"} alerted` : `Opened to community volunteers within ${radius} km - none in range yet`,
+        by: actor,
+      },
+    ],
+  }));
+  for (const v of fresh) {
+    n = notify(n, `org:${v.org.id}`, caseId, `A ${c.species} needs help ${v.km.toFixed(1)} km away. Can you check on it?`, now);
+  }
+  if (fresh.length === 0) n = notify(n, "admin", caseId, `No community volunteers within ${radius} km of ${caseId} (${c.species}) yet`, now);
+  return audit(n, actor, "case.broadcast", `${caseId}: ${radius} km, ${fresh.length} alerted (${reason})`, now);
+}
+
+/** First volunteer to claim wins (rows are locked, so two claims cannot both succeed). */
+export function claimCase(s: AppState, caseId: string, volId: string, now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  const v = s.orgs.find((o) => o.id === volId);
+  if (!c || !v || v.kind !== "volunteer" || c.status === "closed" || c.accepted || !c.broadcast) return s;
+  if (c.volunteer && c.volunteer.status !== "helped") return s;
+  if (!eligibleVolunteers(c, s.orgs, c.broadcast.radiusKm, c.broadcast.excluded).some((x) => x.org.id === volId)) return s;
+  if ((s.volunteerLoad?.[volId] ?? 0) >= MAX_ACTIVE_CLAIMS) return s;
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    volunteer: { orgId: volId, name: v.name, claimedAt: now, updatedAt: now, status: "claimed" },
+    timeline: [...x.timeline, { at: now, status: "note", text: `Community volunteer ${firstName(v.name)} is going to check on the animal`, by: firstName(v.name) }],
+  }));
+  n = notify(n, `citizen:${caseId}`, caseId, `${firstName(v.name)}, a community volunteer, is going to check on your animal.`, now);
+  n = notify(n, "admin", caseId, `Volunteer ${v.name} claimed ${caseId}`, now);
+  return audit(n, v.name, "volunteer.claim", caseId, now);
+}
+
+export type VolunteerStep = "en_route" | "on_scene" | "helped" | "release";
+
+/** A volunteer reports progress on a case they claimed. */
+export function volunteerStep(s: AppState, caseId: string, volId: string, step: VolunteerStep, note: string, now: number, actor?: string): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c || c.status === "closed" || c.volunteer?.orgId !== volId) return s;
+  const vol = c.volunteer;
+  const first = firstName(vol.name);
+  const name = actor ?? first;
+  const text = note.replace(/\s+/g, " ").trim().slice(0, 300);
+
+  if (step === "en_route") {
+    if (vol.status !== "claimed") return s;
+    let n = patchCase(s, caseId, (x) => ({ ...x, volunteer: { ...x.volunteer!, status: "en_route", updatedAt: now } }));
+    n = startTrip(n, caseId, first, now, "volunteer");
+    return notify(n, `citizen:${caseId}`, caseId, `${first} is on the way to the animal.`, now);
+  }
+  if (step === "on_scene") {
+    if (vol.status !== "en_route" && vol.status !== "claimed") return s;
+    let n = patchCase(s, caseId, (x) => ({ ...x, volunteer: { ...x.volunteer!, status: "on_scene", updatedAt: now } }));
+    n = c.trip ? confirmReached(n, caseId, first, now) : n;
+    return notify(n, `citizen:${caseId}`, caseId, `${first} is with the animal now.`, now);
+  }
+  if (step === "helped") {
+    if (text.length < 3 || vol.status === "helped") return s;
+    let n = patchCase(s, caseId, (x) => ({
+      ...x,
+      volunteer: { ...x.volunteer!, status: "helped", note: text, updatedAt: now },
+      timeline: [...x.timeline, { at: now, status: "note", text: `${first} helped: ${text}`, by: first }],
+    }));
+    n = stopTrip(n, caseId);
+    n = notify(n, `citizen:${caseId}`, caseId, `${first} reports: ${text}. Please confirm if the animal is safe now.`, now);
+    n = notify(n, "admin", caseId, `Volunteer ${vol.name} helped on ${caseId}: ${text}`, now);
+    return audit(n, vol.name, "volunteer.helped", `${caseId}: ${text}`, now);
+  }
+  // release: the volunteer cannot continue; reopen the case for others and never alert them again
+  const prev = c.broadcast;
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    volunteer: undefined,
+    broadcast: prev ? { ...prev, excluded: [...new Set([...prev.excluded, volId])] } : prev,
+    timeline: [...x.timeline, { at: now, status: "escalated", text: `${first} could not continue${text ? ` (${text})` : ""} - reopened for other volunteers`, by: name }],
+  }));
+  n = stopTrip(n, caseId);
+  n = notify(n, `citizen:${caseId}`, caseId, "The volunteer could not continue. We are alerting other volunteers.", now);
+  n = audit(n, name, "volunteer.release", caseId, now);
+  return broadcastToVolunteers(n, caseId, prev?.radiusKm ?? BROADCAST_TIERS[0], "Previous volunteer released the case", now);
+}
+
+/** The reporter asks for more help: widen the volunteer search to the next tier and alert the administrators. */
+export function reporterEscalate(s: AppState, caseId: string, now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c || c.status === "closed" || c.accepted) return s;
+  if (c.volunteer && c.volunteer.status !== "helped") return s;
+  if (c.nudgedAt && now - c.nudgedAt < 3 * 60_000) return s;
+  const cur = c.broadcast?.radiusKm ?? 0;
+  const next = BROADCAST_TIERS.find((t) => t > cur) ?? BROADCAST_TIERS[BROADCAST_TIERS.length - 1];
+  let n = patchCase(s, caseId, (x) => ({ ...x, nudgedAt: now }));
+  n = notify(n, "admin", caseId, `Reporter is asking for more help on ${caseId} (${c.species}, ${c.priority})`, now);
+  n = broadcastToVolunteers(n, caseId, next, "Reporter asked for more help", now, "reporter");
+  return audit(n, "reporter", "case.nudge", `${caseId} -> ${next} km`, now);
+}
+
+/** The reporter says the animal is safe, moved or it was a false alarm. Only while no NGO is working the case. */
+export function reporterResolve(s: AppState, caseId: string, reason: "safe" | "moved" | "false_alarm", now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c || c.status === "closed" || c.accepted) return s;
+  const label = { safe: "the animal is safe now", moved: "the animal moved on and no longer needs help", false_alarm: "it was a false alarm" }[reason];
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    status: "closed",
+    closedAt: now,
+    live: undefined,
+    trip: x.trip ? { ...x.trip, active: false } : x.trip,
+    timeline: [...x.timeline, { at: now, status: "closed", text: `Reporter confirmed ${label}`, by: "reporter" }],
+  }));
+  if (c.volunteer) n = notify(n, `org:${c.volunteer.orgId}`, caseId, `Case ${caseId} is resolved. Thank you for helping.`, now);
+  n = notify(n, "admin", caseId, `Case ${caseId} closed by the reporter (${reason})`, now);
+  return audit(n, "reporter", "case.resolve", `${caseId}: ${reason}`, now);
+}
+
+/** An administrator closes a case (duplicate, false report, resolved off-platform). */
+export function adminCloseCase(s: AppState, caseId: string, note: string, actor: string, now: number): AppState {
+  const c = s.cases.find((x) => x.id === caseId);
+  if (!c || c.status === "closed") return s;
+  const text = note.replace(/\s+/g, " ").trim().slice(0, 300);
+  let n = patchCase(s, caseId, (x) => ({
+    ...x,
+    status: "closed",
+    closedAt: now,
+    live: undefined,
+    trip: x.trip ? { ...x.trip, active: false } : x.trip,
+    timeline: [...x.timeline, { at: now, status: "closed", text: `Closed by administrator: ${text}`, by: actor }],
+  }));
+  n = notify(n, `citizen:${caseId}`, caseId, `Your case was closed: ${text}`, now);
+  return audit(n, actor, "case.admin_close", `${caseId}: ${text}`, now);
 }
