@@ -1,6 +1,7 @@
 "use client";
 import { Activity, AlertTriangle, ArrowUpRight, Building2, Check, CheckCircle2, ClipboardList, Clock, FastForward, FlaskConical, KeyRound, Mail, MapPin, Phone, ShieldCheck, Siren, UserPlus, Users, X } from "lucide-react";
 import { useState } from "react";
+import AdminAttention from "@/components/AdminAttention";
 import AdminInsights from "@/components/AdminInsights";
 import AdminReadiness from "@/components/AdminReadiness";
 import Guard from "@/components/Guard";
@@ -130,7 +131,7 @@ function Dashboard() {
   const active = state.cases.filter((c) => c.status !== "closed");
   const escalated = state.cases.filter((c) => (c.escalatedToAuthority || c.escalations > 0) && c.status !== "closed");
   const flagged = state.cases.filter((c) => c.flags.length > 0);
-  const applications = state.orgs.filter((o) => !o.verified && !o.rejected && o.kind !== "authority");
+  const applications = state.orgs.filter((o) => !o.verified && !o.rejected && o.kind !== "authority" && o.kind !== "volunteer");
   const decided = state.orgs.filter((o) => o.kind !== "authority");
   const hasDemo = state.orgs.some((o) => o.demo);
 
@@ -154,7 +155,6 @@ function Dashboard() {
         subtitle="Verify organisations, monitor every case, and keep response times healthy"
         actions={
           <>
-            <Btn variant="ghost" onClick={() => run({ action: "fastForward" })} title="Simulates 10 minutes passing and runs the SLA escalation sweep"><FastForward className="h-4 w-4" /> Test escalation</Btn>
             {hasDemo && (
               <Btn variant="ghost" onClick={() => { if (window.confirm("Remove the sample organisations, their logins and sample cases? Real organisations and reports are kept.")) void run({ action: "removeDemo" }); }}>
                 <FlaskConical className="h-4 w-4" /> Remove sample data
@@ -175,6 +175,8 @@ function Dashboard() {
       </section>
 
       <AdminReadiness />
+
+      <AdminAttention state={state} now={now} run={run} />
 
       <section>
         <SectionTitle count={applications.length}>Organisation applications</SectionTitle>
