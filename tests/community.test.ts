@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  rebroadcastWaiting,
   acceptCase,
   addMessage,
   adminCloseCase,
@@ -191,4 +192,19 @@ test("privacy: volunteers see animals and a masked chat, never the reporter's id
   const pub = publicCase(get(s, id), s.orgs);
   assert.equal(pub.volunteer?.firstName, "Priya");
   assert.ok(!JSON.stringify(pub).includes("Sharma"), "surname never goes public");
+});
+
+test("a volunteer who joins LATER is offered cases that were already waiting; older cases are backfilled", () => {
+  const { s: s0, id, now } = setup([]);
+  assert.deepEqual(get(s0, id).broadcast!.notified, [], "nobody to alert at the time");
+  const joined: AppState = { ...s0, orgs: [...s0.orgs, vol("late", "Late Joiner", 3)] };
+  const s = rebroadcastWaiting(joined, now + 60_000);
+  assert.deepEqual(get(s, id).broadcast!.notified, ["late"]);
+  assert.ok(s.notifications.some((n) => n.to === "org:late"));
+  assert.equal(rebroadcastWaiting(s, now + 120_000), s, "calling again alerts nobody twice");
+
+  // a case escalated before volunteers existed (no broadcast field) is backfilled by the sweep
+  const legacy: AppState = { ...joined, cases: joined.cases.map((c) => (c.id === id ? { ...c, broadcast: undefined } : c)) };
+  const swept = runEscalation(legacy, now + 180_000, (c) => SLA_MINUTES[c.priority]);
+  assert.deepEqual(get(swept, id).broadcast!.notified, ["late"]);
 });

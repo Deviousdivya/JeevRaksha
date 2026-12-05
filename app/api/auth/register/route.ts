@@ -1,7 +1,8 @@
 import { startSession } from "@/lib/authcookie";
 import { rateLimit } from "@/lib/db";
 import { clientIp, fail, json, sameOrigin } from "@/lib/http";
-import { registerOrganisation } from "@/lib/repo";
+import { rebroadcastWaiting } from "@/lib/engine";
+import { registerOrganisation, withState } from "@/lib/repo";
 import { hashCode, passwordProblem, type StaffSession } from "@/lib/session";
 
 const SPECIES = ["dog", "cat", "cow", "buffalo", "horse", "bird", "monkey", "snake", "wildlife", "other", "all"];
@@ -54,6 +55,10 @@ export async function POST(req: Request) {
 
   const r = await registerOrganisation({ kind, name, registration, contactName, email, phone, address, lat, lng, species, rescuers, vehicles, passwordHash: hashCode(password), radiusKm, hasVehicle: b.hasVehicle === true });
   if (!r.ok) return fail(r.error, 409);
+  if (kind === "volunteer") {
+    // Offer the newcomer any case already waiting in their range (best effort: sign-up must never fail because of this).
+    await withState({ openReported: true }, (s) => ({ state: rebroadcastWaiting(s, Date.now()), result: null })).catch(() => {});
+  }
   const session: StaffSession = { role: kind, orgId: r.orgId, name, userId: r.userId, email };
   await startSession(session);
   return json({ session }, 201);

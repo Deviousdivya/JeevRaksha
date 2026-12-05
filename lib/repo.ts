@@ -125,7 +125,8 @@ export async function sweepEscalations(now = Date.now(), skewMs = 0, origin = ""
   if (origin) void import("./volunteerAlerts.ts").then((m) => m.sendPendingVolunteerEmails(origin)).catch(() => {});
   const r = await pool().query("SELECT data FROM cases WHERE status='reported'");
   const overdue = cases(r.rows).filter(
-    (c) => (!c.accepted && !c.escalatedToAuthority && now + skewMs - c.offeredAt >= slaFor(c) * 60_000) || (c.volunteer?.status === "claimed" && now + skewMs - c.volunteer.claimedAt > 15 * 60_000),
+    (c) => (!c.accepted && !c.escalatedToAuthority && now + skewMs - c.offeredAt >= slaFor(c) * 60_000) || (c.volunteer?.status === "claimed" && now + skewMs - c.volunteer.claimedAt > 15 * 60_000) ||
+      (c.escalatedToAuthority && !c.accepted && !c.volunteer && !c.broadcast),
   );
   if (!overdue.length) return 0;
   return withState({ openReported: true }, (s) => {

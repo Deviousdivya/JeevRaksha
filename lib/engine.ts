@@ -342,6 +342,9 @@ export function runEscalation(s: AppState, now: number, slaFor: (c: Case) => num
     if (c.volunteer?.status === "claimed" && c.status !== "closed" && now - c.volunteer.claimedAt > CLAIM_TIMEOUT_MS) {
       n = volunteerStep(n, c.id, c.volunteer.orgId, "release", "No progress after claiming", now, "system");
     }
+    if (c.escalatedToAuthority && !c.accepted && !c.volunteer && !c.broadcast && c.status === "reported") {
+      n = broadcastToVolunteers(n, c.id, BROADCAST_TIERS[0], "Case was waiting with the authorities", now);
+    }
     if (c.status !== "reported" || c.accepted || c.escalatedToAuthority) continue;
     if (now - c.offeredAt < slaFor(c) * 60_000) continue;
     const fresh = n.cases.find((x) => x.id === c.id);
@@ -764,4 +767,17 @@ export function adminCloseCase(s: AppState, caseId: string, note: string, actor:
   }));
   n = notify(n, `citizen:${caseId}`, caseId, `Your case was closed: ${text}`, now);
   return audit(n, actor, "case.admin_close", `${caseId}: ${text}`, now);
+}
+
+/**
+ * A new volunteer just joined (or one came back online): offer them every waiting case in their range.
+ * Idempotent, because only newly in-range volunteers are ever alerted.
+ */
+export function rebroadcastWaiting(s: AppState, now: number): AppState {
+  let n = s;
+  for (const c of s.cases) {
+    if (c.status !== "reported" || c.accepted || !c.escalatedToAuthority || (c.volunteer && c.volunteer.status !== "helped")) continue;
+    n = broadcastToVolunteers(n, c.id, c.broadcast?.radiusKm ?? BROADCAST_TIERS[0], c.broadcast ? "New volunteers in range" : "Case was waiting with the authorities", now);
+  }
+  return n;
 }
