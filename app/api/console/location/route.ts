@@ -14,7 +14,7 @@ export async function POST(req: Request) {
   if (!sameOrigin(req)) return fail("Cross-site request blocked", 403);
   const session = await getSession();
   if (!session) return fail("Not signed in", 401);
-  if (session.role !== "ngo") return fail("Only the responding NGO can share a live location", 403);
+  if (session.role !== "ngo" && session.role !== "volunteer") return fail("Only the responding NGO or volunteer can share a live location", 403);
   let b: Record<string, unknown>;
   try {
     b = await req.json();
@@ -31,7 +31,8 @@ export async function POST(req: Request) {
   const now = Date.now();
   const out = await withState<Out>({ caseIds: [caseId] }, (s) => {
     const c = s.cases.find((x) => x.id === caseId);
-    if (!c || c.orgId !== session.orgId || !c.accepted) return { state: s, result: { code: 403 as const } };
+    const mine = session.role === "volunteer" ? c?.volunteer?.orgId === session.orgId : !!c && c.orgId === session.orgId && c.accepted;
+    if (!c || !mine) return { state: s, result: { code: 403 as const } };
     if (!c.trip?.active) return { state: s, result: { code: 409 as const } };
     const next = recordLocation(s, caseId, { lat, lng, acc: num(b.acc) ?? 100, at: now, speed: num(b.speed), heading: num(b.heading) }, now);
     const after = next.cases.find((x) => x.id === caseId)!;

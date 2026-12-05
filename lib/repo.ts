@@ -46,7 +46,11 @@ export async function withState<T>(
       "SELECT org_id, count(*)::int AS n FROM cases WHERE status <> 'closed' AND data->>'accepted'='true' AND org_id IS NOT NULL GROUP BY org_id",
     );
     const orgLoad: Record<string, number> = Object.fromEntries(loadRows.rows.map((r) => [r.org_id as string, r.n as number]));
-    const before: AppState = { cases: [...found.values()], orgs, notifications: [], audit: [], load: orgLoad };
+    const volRows = await client.query(
+      "SELECT data->'volunteer'->>'orgId' AS v, count(*)::int AS n FROM cases WHERE status <> 'closed' AND data->'volunteer'->>'status' IN ('claimed','en_route','on_scene') GROUP BY 1",
+    );
+    const volunteerLoad: Record<string, number> = Object.fromEntries(volRows.rows.filter((x) => x.v).map((x) => [x.v as string, x.n as number]));
+    const before: AppState = { cases: [...found.values()], orgs, notifications: [], audit: [], load: orgLoad, volunteerLoad };
     const { state, result } = fn(before);
     await persist(client, before, state);
     await client.query("COMMIT");
@@ -116,10 +120,13 @@ const slaFor = (c: { priority: keyof typeof SLA_MINUTES }) => SLA_MINUTES[c.prio
  * Escalate cases whose NGO offer outlived its SLA. A cheap read decides whether any case is overdue,
  * so the (locking) write transaction only runs when there is real work. Returns how many changed.
  */
-export async function sweepEscalations(now = Date.now(), skewMs = 0): Promise<number> {
+export async function sweepEscalations(now = Date.now(), skewMs = 0, origin = ""): Promise<number> {
   await ensureSchema();
+  if (origin) void import("./volunteerAlerts.ts").then((m) => m.sendPendingVolunteerEmails(origin)).catch(() => {});
   const r = await pool().query("SELECT data FROM cases WHERE status='reported'");
-  const overdue = cases(r.rows).filter((c) => !c.accepted && !c.escalatedToAuthority && now + skewMs - c.offeredAt >= slaFor(c) * 60_000);
+  const overdue = cases(r.rows).filter(
+    (c) => (!c.accepted && !c.escalatedToAuthority && now + skewMs - c.offeredAt >= slaFor(c) * 60_000) || (c.volunteer?.status === "claimed" && now + skewMs - c.volunteer.claimedAt > 15 * 60_000),
+  );
   if (!overdue.length) return 0;
   return withState({ openReported: true }, (s) => {
     const next = runEscalation(s, now + skewMs, slaFor);
@@ -179,7 +186,7 @@ export async function createAdminUser(email: string, name: string, passwordHash:
 }
 
 export interface Registration {
-  kind: "ngo" | "vet";
+  kind: "ngo" | "vet" | "volunteer";
   name: string;
   registration: string;
   contactName: string;
@@ -192,6 +199,8 @@ export interface Registration {
   rescuers: string[];
   vehicles: string[];
   passwordHash: string;
+  radiusKm?: number;
+  hasVehicle?: boolean;
 }
 
 /** Create a pending organisation and its first login in one transaction, and alert the administrators. */
@@ -221,7 +230,9 @@ export async function registerOrganisation(r: Registration): Promise<{ ok: true;
       lng: r.lng,
       verified: false,
       available: true,
-      species: r.species.length ? r.species : ["all"],
+      species: r.species.length ? r.species : r.kind === "volunteer" ? ["dog", "cat", "bird", "other"] : ["all"],
+      radiusKm: r.kind === "volunteer" ? r.radiusKm ?? 15 : undefined,
+      hasVehicle: r.kind === "volunteer" ? !!r.hasVehicle : undefined,
       rescuers: r.rescuers,
       vehicles: r.vehicles,
       registration: r.registration,
@@ -233,7 +244,7 @@ export async function registerOrganisation(r: Registration): Promise<{ ok: true;
     };
     await client.query("INSERT INTO orgs(id,data) VALUES($1,$2)", [orgId, JSON.stringify(org)]);
     await client.query("INSERT INTO users(id,email,password_hash,role,org_id,name,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)", [userId, email, r.passwordHash, r.kind, orgId, r.name, now]);
-    const note: Notification = { id: `n_${randomBytes(6).toString("hex")}`, at: now, to: "admin", caseId: "", text: `New ${r.kind === "ngo" ? "NGO" : "veterinary"} application: ${r.name}`, read: false };
+    const note: Notification = { id: `n_${randomBytes(6).toString("hex")}`, at: now, to: "admin", caseId: "", text: r.kind === "volunteer" ? `New community volunteer: ${r.name}` : `New ${r.kind === "ngo" ? "NGO" : "veterinary"} application: ${r.name}`, read: false };
     await client.query("INSERT INTO notifications(id,at,to_key,case_id,data) VALUES($1,$2,$3,NULL,$4)", [note.id, now, "admin", JSON.stringify(note)]);
     const log: AuditEntry = { id: `a_${randomBytes(6).toString("hex")}`, at: now, actor: r.name, action: "org.register", detail: `${r.name} (${r.registration})` };
     await client.query("INSERT INTO audit(id,at,data) VALUES($1,$2,$3)", [log.id, now, JSON.stringify(log)]);

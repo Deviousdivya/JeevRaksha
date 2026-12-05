@@ -4,10 +4,16 @@ import {
   addMessage,
   addTreatment,
   advanceCase,
+  adminCloseCase,
   assignResources,
+  BROADCAST_TIERS,
+  broadcastToVolunteers,
+  claimCase,
   confirmReached,
   declineCase,
   markReceived,
+  volunteerStep,
+  type VolunteerStep,
   startTrip,
   stopTrip,
   rejectOrg,
@@ -87,11 +93,17 @@ export async function POST(req: Request) {
       const rescuers = strList(b.rescuers, 25, 60);
       const vehicles = strList(b.vehicles, 25, 80);
       if (session.role === "ngo" && rescuers.length === 0) throw new HttpError("An NGO needs at least one rescuer", 400);
+      if (session.role === "volunteer" && species.length === 0) throw new HttpError("Pick at least one kind of animal you are comfortable helping", 400);
+      const radiusKm = Math.max(1, Math.min(40, Math.round(Number(b.radiusKm) || 15)));
       await withState({}, (st) => ({
         state: updateOrgProfile(
           st,
           session.orgId,
-          session.role === "ngo" ? { species: species.length ? species : ["all"], rescuers, vehicles, phone: s(b.phone, 20) } : { phone: s(b.phone, 20) },
+          session.role === "ngo"
+            ? { species: species.length ? species : ["all"], rescuers, vehicles, phone: s(b.phone, 20) }
+            : session.role === "volunteer"
+              ? { species: species.filter((x) => x !== "all"), radiusKm, hasVehicle: b.hasVehicle === true, phone: s(b.phone, 20) }
+              : { phone: s(b.phone, 20) },
           session.name,
           now,
         ),
@@ -100,7 +112,7 @@ export async function POST(req: Request) {
       return json({ snapshot: await snapshot(session) });
     }
 
-    const adminOnly = ["approve", "reject", "revoke", "fastForward", "removeDemo", "addAdmin", "resetPassword", "disableUser"];
+    const adminOnly = ["approve", "reject", "revoke", "removeDemo", "addAdmin", "resetPassword", "disableUser"];
     if (adminOnly.includes(String(action))) {
       if (session.role !== "admin") throw new HttpError("Admin only", 403);
 
@@ -137,8 +149,6 @@ export async function POST(req: Request) {
             result: null,
           };
         });
-      } else if (action === "fastForward") {
-        await withState({ openReported: true }, (st) => ({ state: runEscalation(st, now + 10 * 60_000, slaFor), result: null }));
       } else if (action === "removeDemo") {
         extra = { removed: await removeDemoData() };
       } else if (action === "addAdmin") {
@@ -178,6 +188,7 @@ export async function POST(req: Request) {
       const isNgo = session.role === "ngo" && c.orgId === session.orgId;
       const isVet = session.role === "vet" && c.vetId === session.orgId;
       const isAdmin = session.role === "admin";
+      const isVol = session.role === "volunteer" && c.volunteer?.orgId === session.orgId;
       const me = st.orgs.find((o) => o.id === session.orgId);
       if ((isNgo || isVet) && me && !me.verified) throw new HttpError("Your organisation is awaiting verification", 403);
       let next = st;
@@ -213,23 +224,54 @@ export async function POST(req: Request) {
           break;
         }
         case "startTrip":
-          if (!isNgo) throw new HttpError("denied", 403);
-          next = startTrip(st, caseId, session.name, now);
+          if (!isNgo && !isVol) throw new HttpError("denied", 403);
+          next = startTrip(st, caseId, isVol ? session.name.trim().split(/\s+/)[0] : session.name, now, isVol ? "volunteer" : "ngo");
           break;
         case "confirmReached":
-          if (!isNgo) throw new HttpError("denied", 403);
-          next = confirmReached(st, caseId, session.name, now);
+          if (!isNgo && !isVol) throw new HttpError("denied", 403);
+          next = confirmReached(st, caseId, isVol ? session.name.trim().split(/\s+/)[0] : session.name, now);
           break;
         case "stopTrip":
-          if (!isNgo) throw new HttpError("denied", 403);
+          if (!isNgo && !isVol) throw new HttpError("denied", 403);
           next = stopTrip(st, caseId);
           break;
         case "received":
           if (!isVet) throw new HttpError("denied", 403);
           next = markReceived(st, caseId, session.orgId, now);
           break;
+        case "claim": {
+          if (session.role !== "volunteer") throw new HttpError("denied", 403);
+          next = claimCase(st, caseId, session.orgId, now);
+          if (next === st) {
+            if (c.volunteer && c.volunteer.status !== "helped") throw new HttpError("Another volunteer has already claimed this case", 409);
+            throw new HttpError("You cannot claim this case right now (out of your range, a case type that needs a verified volunteer, or you already have the maximum open)", 409);
+          }
+          break;
+        }
+        case "volStep": {
+          if (!isVol) throw new HttpError("denied", 403);
+          const step = s(b.step, 20) as VolunteerStep;
+          if (!["en_route", "on_scene", "helped", "release"].includes(step)) throw new HttpError("Unknown step", 400);
+          next = volunteerStep(st, caseId, session.orgId, step, s(b.note, 300), now);
+          if (next === st) throw new HttpError(step === "helped" ? "Tell the reporter briefly what you did" : "That step is not available right now", 409);
+          break;
+        }
+        case "broadcast": {
+          if (!isAdmin) throw new HttpError("denied", 403);
+          const radius = Number(b.radiusKm);
+          const tier = BROADCAST_TIERS.includes(radius) ? radius : BROADCAST_TIERS[1];
+          next = broadcastToVolunteers(st, caseId, tier, "Administrator asked for more help", now, session.email);
+          break;
+        }
+        case "closeCase": {
+          if (!isAdmin) throw new HttpError("denied", 403);
+          const note = s(b.note, 300);
+          if (note.length < 3) throw new HttpError("Please give a short reason", 400);
+          next = adminCloseCase(st, caseId, note, session.email, now);
+          break;
+        }
         case "message": {
-          const ok = isAdmin || (isNgo && c.accepted) || isVet;
+          const ok = isAdmin || (isNgo && c.accepted) || isVet || isVol;
           if (!ok) throw new HttpError("denied", 403);
           const text = s(b.text, 500);
           if (!text) throw new HttpError("Write a message first", 400);

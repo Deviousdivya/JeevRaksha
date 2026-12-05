@@ -169,7 +169,8 @@ async function init(): Promise<void> {
     if (v < 2) {
       const orgs = (await client.query("SELECT data FROM orgs")).rows.map((r) => r.data);
       if (orgs.length === 0) {
-        await seedDemo(client);
+        // A fresh database starts EMPTY (real). Sample data only when explicitly requested for local demos.
+        if (process.env.SEED_DEMO === "true") await seedDemo(client);
       } else {
         // Upgrade an existing database: the organisations created so far are the sample network.
         await client.query(`UPDATE orgs SET data = data || '{"demo":true}'::jsonb`);

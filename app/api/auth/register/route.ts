@@ -21,10 +21,11 @@ export async function POST(req: Request) {
   } catch {
     return fail("Invalid JSON");
   }
-  const kind = b.kind === "vet" ? "vet" : b.kind === "ngo" ? "ngo" : null;
+  const kind = b.kind === "vet" ? "vet" : b.kind === "volunteer" ? "volunteer" : b.kind === "ngo" ? "ngo" : null;
   const name = str(b.name, 120);
-  const registration = str(b.registration, 60);
-  const contactName = str(b.contactName, 80);
+  const registration = kind === "volunteer" ? `VOL-${Math.random().toString(36).slice(2, 8).toUpperCase()}` : str(b.registration, 60);
+  const contactName = kind === "volunteer" ? str(b.name, 80) : str(b.contactName, 80);
+  const radiusKm = Math.max(1, Math.min(40, Math.round(Number(b.radiusKm) || 15)));
   const email = str(b.email, 200).toLowerCase();
   const phone = str(b.phone, 20);
   const address = str(b.address, 240);
@@ -35,8 +36,9 @@ export async function POST(req: Request) {
   const rescuers = list(b.rescuers, 25, 60);
   const vehicles = list(b.vehicles, 25, 80);
 
-  if (!kind) return fail("Choose NGO or Veterinarian");
-  if (name.length < 3) return fail("Organisation name is required");
+  if (!kind) return fail("Choose NGO, Veterinarian or Volunteer");
+  if (kind === "volunteer" && b.pledge !== true) return fail("Please accept the volunteer safety pledge");
+  if (name.length < (kind === "volunteer" ? 2 : 3)) return fail(kind === "volunteer" ? "Your name is required" : "Organisation name is required");
   if (registration.length < 3) return fail("A registration / licence number is required for verification");
   if (contactName.length < 2) return fail("Contact person name is required");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return fail("Enter a valid email address");
@@ -50,7 +52,7 @@ export async function POST(req: Request) {
   if (pw) return fail(pw);
   if (!(await rateLimit(`register:${clientIp(req)}`, 6, 60 * 60 * 1000))) return fail("Too many registrations from this network. Try again later.", 429);
 
-  const r = await registerOrganisation({ kind, name, registration, contactName, email, phone, address, lat, lng, species, rescuers, vehicles, passwordHash: hashCode(password) });
+  const r = await registerOrganisation({ kind, name, registration, contactName, email, phone, address, lat, lng, species, rescuers, vehicles, passwordHash: hashCode(password), radiusKm, hasVehicle: b.hasVehicle === true });
   if (!r.ok) return fail(r.error, 409);
   const session: StaffSession = { role: kind, orgId: r.orgId, name, userId: r.userId, email };
   await startSession(session);
