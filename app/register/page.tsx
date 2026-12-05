@@ -8,6 +8,7 @@ import PlaceSearch from "@/components/PlaceSearch";
 import { useStore } from "@/components/Store";
 import TagInput from "@/components/TagInput";
 import { Alert, Btn, Card, Loading } from "@/components/ui";
+import { HOME } from "@/lib/routes";
 import { INDIA_CENTER } from "@/lib/seed";
 
 const SPECIES = ["dog", "cat", "cow", "buffalo", "horse", "bird", "monkey", "snake", "wildlife", "other"];
@@ -49,7 +50,7 @@ export default function Register() {
   const errRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (ready && session) router.replace(session.role === "admin" ? "/admin" : session.role === "vet" ? "/vet" : "/ngo");
+    if (ready && session) router.replace(HOME[session.role]);
   }, [ready, session, router]);
 
   useEffect(() => {
@@ -100,6 +101,10 @@ export default function Register() {
 
       <div className="grid items-start gap-8 lg:grid-cols-[1fr_300px]">
         <form onSubmit={submit} className="space-y-6">
+          <Link href="/volunteer/join" className="flex items-center gap-3 rounded-2xl border border-leaf-200 bg-leaf-50 p-4 text-sm transition hover:bg-leaf-100">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-leaf-600 text-white"><UserPlus className="h-5 w-5" /></span>
+            <span><b className="block text-leaf-900">Not an organisation? Help as an individual.</b><span className="text-leaf-800">Become a community volunteer: no registration number needed, and you can start right away.</span></span>
+          </Link>
           <Section n={1} title="Organisation type">
             <div className="grid gap-3 sm:grid-cols-2">
               {[

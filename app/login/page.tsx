@@ -7,6 +7,7 @@ import { LogoMark } from "@/components/Logo";
 import { useStore } from "@/components/Store";
 import { usePoll } from "@/components/usePoll";
 import { Alert, Btn, Card, Loading } from "@/components/ui";
+import { HOME } from "@/lib/routes";
 
 interface DemoInfo {
   active: boolean;
@@ -14,7 +15,7 @@ interface DemoInfo {
   accounts: { name: string; kind: "ngo" | "vet"; email: string; verified: boolean }[];
 }
 
-const HOME = { ngo: "/ngo", vet: "/vet", admin: "/admin" } as const;
+
 
 export default function Login() {
   const { login, session, ready } = useStore();
