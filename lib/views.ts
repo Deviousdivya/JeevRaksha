@@ -1,3 +1,4 @@
+import { eligibleVolunteers } from "./engine.ts";
 import { SLA_MINUTES } from "./triage.ts";
 import type { AppState, AuditEntry, Case, Notification, Org, Treatment } from "./types.ts";
 import type { StaffSession } from "./session.ts";
@@ -29,6 +30,11 @@ export interface PublicCase {
   responder?: { name: string; lat: number; lng: number };
   vet?: { name: string };
   receivedAt?: number;
+  escalations: number;
+  /** the community volunteer helping (first name only) */
+  volunteer?: { firstName: string; status: "claimed" | "en_route" | "on_scene" | "helped"; claimedAt: number; note?: string };
+  /** the case has been opened to community volunteers */
+  broadcast?: { radiusKm: number; notifiedCount: number; at: number };
   /** progress of the rescuer's journey (no coordinates) */
   trip?: { active: boolean; phase: "en_route" | "on_scene"; startedAt: number; arrivedAt?: number; reachedAnimalAt?: number };
   /** rescuer's live position while a trip is active. Rounded to ~100 m unless the reporter's private key was supplied. */
@@ -76,6 +82,9 @@ export function publicCase(c: Case, orgs: Org[], exact = false, now = Date.now()
     responder: org ? { name: org.name, lat: org.lat, lng: org.lng } : undefined,
     vet: vet ? { name: vet.name } : undefined,
     receivedAt: c.receivedAt,
+    escalations: c.escalations,
+    volunteer: c.volunteer ? { firstName: c.volunteer.name.trim().split(/\s+/)[0], status: c.volunteer.status, claimedAt: c.volunteer.claimedAt, note: c.volunteer.note } : undefined,
+    broadcast: c.broadcast ? { radiusKm: c.broadcast.radiusKm, notifiedCount: c.broadcast.notified.length, at: c.broadcast.at } : undefined,
     trip: c.trip ? { active: c.trip.active, phase: c.trip.phase, startedAt: c.trip.startedAt, arrivedAt: c.trip.arrivedAt, reachedAnimalAt: c.trip.reachedAnimalAt } : undefined,
     live:
       c.trip?.active && c.live && now - c.live.at < LIVE_MAX_AGE_MS
@@ -108,8 +117,15 @@ export function publicOverview(cases: Case[], orgs: Org[]) {
       status: c.status,
     })),
     orgs: orgs
-      .filter((o) => o.verified && o.kind !== "authority")
+      .filter((o) => o.verified && o.kind !== "authority" && o.kind !== "volunteer")
       .map((o) => ({ id: o.id, name: o.name, kind: o.kind, lat: o.lat, lng: o.lng })),
+    /** how many responders are on the network (volunteers are counted, never pinned, to protect them) */
+    responders: {
+      ngo: orgs.filter((o) => o.kind === "ngo" && o.verified).length,
+      vet: orgs.filter((o) => o.kind === "vet" && o.verified).length,
+      shelter: orgs.filter((o) => o.kind === "shelter" && o.verified).length,
+      volunteer: orgs.filter((o) => o.kind === "volunteer" && o.available).length,
+    },
   };
 }
 
@@ -138,7 +154,25 @@ export function snapshotFor(
           .filter((o) => o.verified || o.id === session.orgId)
           .map((o) => (o.id === session.orgId ? o : { ...o, email: undefined, phone: undefined, contactName: undefined, address: undefined, reviewNote: undefined, registration: "" }));
   let cases: Case[];
-  if (session.role === "admin") {
+  if (session.role === "volunteer") {
+    const me = all.orgs.find((o) => o.id === session.orgId);
+    const mine = (c: Case) => c.volunteer?.orgId === session.orgId && c.status !== "closed";
+    const open = (c: Case) =>
+      !!me && !!c.broadcast && !c.accepted && c.status !== "closed" && (!c.volunteer || c.volunteer.status === "helped") && eligibleVolunteers(c, [me], c.broadcast.radiusKm, c.broadcast.excluded).length > 0;
+    cases = all.cases
+      .filter((c) => mine(c) || open(c))
+      .map((c) => {
+        // A volunteer never sees the reporter's identity; they talk through the masked chat.
+        const clean = { ...c, reporterName: "", reporterContact: "", reporterEmail: undefined, flags: [], declinedBy: [], reasons: [] };
+        return mine(c) ? clean : { ...clean, messages: [], timeline: [] };
+      });
+    return {
+      cases: cases.map(noSecrets),
+      orgs: me ? [me] : [],
+      notifications: all.notifications.filter((n) => n.to === `org:${session.orgId}`),
+      audit: [],
+    };
+  } else if (session.role === "admin") {
     cases = all.cases;
   } else if (session.role === "vet") {
     cases = all.cases.filter((c) => c.vetId === session.orgId).map(stripPii);

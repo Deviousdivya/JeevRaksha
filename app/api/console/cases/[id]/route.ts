@@ -15,9 +15,12 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     session.role === "admin" ||
     (session.role === "ngo" && c.orgId === session.orgId && c.accepted) ||
     (session.role === "vet" && c.vetId === session.orgId);
+  const volunteerOwner = session.role === "volunteer" && c.volunteer?.orgId === session.orgId && c.status !== "closed";
   return json({
-    case: publicCase(c, orgs, owner),
-    private: owner
+    case: publicCase(c, orgs, owner || volunteerOwner),
+    private: volunteerOwner
+      ? { reporterName: "", reporterContact: "", reporterEmail: null, flags: [], reasons: [], escalations: c.escalations, messages: c.messages ?? [], ai: null }
+      : owner
       ? { reporterName: c.reporterName, reporterContact: c.reporterContact, reporterEmail: c.reporterEmail ?? null, flags: c.flags, reasons: c.reasons, escalations: c.escalations, messages: c.messages ?? [], ai: c.ai ?? null }
       : null,
   });
