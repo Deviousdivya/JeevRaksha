@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import Map from "@/components/Map";
 import type { RouteInfo } from "@/components/MapView";
+import HelpPanel from "@/components/HelpPanel";
 import Messages from "@/components/Messages";
 import { useStore } from "@/components/Store";
 import { Alert, Badge, Btn, Card, Loading, PRIORITY_HEX, PriorityBadge, SlaTimer, Stepper, formatEta, timeAgo } from "@/components/ui";
@@ -63,9 +64,11 @@ export default function Track() {
   const liveFresh = !!live && now - live.at < STALE_MS;
   const exact = !!live?.exact;
   const onScene = !!trip?.arrivedAt || !!trip?.reachedAnimalAt;
-  const inField = !!c.responder && c.accepted && (c.status === "assigned" || c.status === "rescue");
+  const vol = c.volunteer && c.volunteer.status !== "helped" && c.status !== "closed" && !c.accepted ? c.volunteer : undefined;
+  const inField = (!!c.responder && c.accepted && (c.status === "assigned" || c.status === "rescue")) || !!vol;
+  const waitingForHelp = !c.accepted && !c.volunteer && c.status === "reported" && (c.escalatedToAuthority || !!c.broadcast || now - c.createdAt > 5 * 60_000);
   // Route from the rescuer's REAL position when they share it; otherwise an estimate from their base.
-  const routeFrom: [number, number] | null = inField && !onScene ? (live && trip?.active ? [r3(live.lat), r3(live.lng)] : c.responder ? [c.responder.lat, c.responder.lng] : null) : null;
+  const routeFrom: [number, number] | null = inField && !onScene ? (live && trip?.active ? [r3(live.lat), r3(live.lng)] : c.responder && !vol ? [c.responder.lat, c.responder.lng] : null) : null;
   const liveRoute = !!(live && trip?.active);
 
   async function sendReporter(text: string): Promise<string | null> {
@@ -102,7 +105,14 @@ export default function Track() {
   else if (c.status === "recovery") banner = { tone: "green", text: t("trk.j.recovery"), sub: latest ? `${t("trk.recov")}: ${latest.recovery}` : undefined };
   else if (c.status === "shelter") banner = { tone: "green", text: t("stage.shelter") };
   else if (c.status === "treatment") banner = { tone: "green", text: c.receivedAt ? t("trk.j.received", { vet: c.vet?.name ?? "" }) : t("trk.j.care", { vet: c.vet?.name ?? "" }), sub: latest ? `${t("trk.recov")}: ${latest.recovery}` : undefined };
-  else if (trip?.reachedAnimalAt) banner = { tone: "green", text: t("trk.j.with") };
+  else if (c.volunteer && !c.accepted) {
+    const name = c.volunteer.firstName;
+    if (c.volunteer.status === "helped") banner = { tone: "green", text: t("trk.j.volhelped", { name }), sub: c.volunteer.note };
+    else if (trip?.reachedAnimalAt || c.volunteer.status === "on_scene") banner = { tone: "green", text: t("trk.j.with") };
+    else if (trip?.arrivedAt) banner = { tone: "green", text: t("trk.j.arrived") };
+    else if (c.volunteer.status === "en_route") banner = { tone: "blue", text: t("trk.j.enroute", { name }), sub: eta ? t("trk.help", { m: formatEta(eta.durationMin) }) : undefined };
+    else banner = { tone: "blue", text: t("trk.j.vol", { name }) };
+  } else if (trip?.reachedAnimalAt) banner = { tone: "green", text: t("trk.j.with") };
   else if (trip?.arrivedAt) banner = { tone: "green", text: t("trk.j.arrived") };
   else if (c.status === "rescue" || (c.accepted && trip?.active)) banner = { tone: "blue", text: t("trk.j.enroute", { name: who }), sub: eta ? t("trk.help", { m: formatEta(eta.durationMin) }) : undefined };
   else if (c.accepted) banner = { tone: "blue", text: t("trk.j.assigned", { name: who }) };
@@ -160,9 +170,8 @@ export default function Track() {
           </Card>
         )}
 
-        {c.escalatedToAuthority && !c.accepted && (
-          <p className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">This case was escalated to the authorities because no NGO could respond in time.</p>
-        )}
+        {waitingForHelp && !staff && <HelpPanel c={c} reporterKey={key} onChanged={() => void reload()} />}
+        {c.volunteer?.status === "helped" && !c.accepted && c.status !== "closed" && !staff && key && <HelpPanel c={c} reporterKey={key} onChanged={() => void reload()} />}
         <Card>
           <h2 className="mb-2 font-bold">{t("trk.status")}</h2>
           <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
@@ -199,7 +208,7 @@ export default function Track() {
           </Card>
         )}
 
-        {priv && (
+        {priv && (priv.reporterName || priv.reporterContact || priv.flags.length > 0 || priv.reasons.length > 0) && (
           <Card className="border-amber-300 bg-amber-50">
             <h2 className="mb-1 font-bold">Reporter (staff only)</h2>
             <p className="text-sm">{priv.reporterName || "Anonymous"} · <a className="font-mono underline" href={`tel:${priv.reporterContact}`}>{priv.reporterContact || "erased"}</a>{priv.reporterEmail && <> · <a className="underline" href={`mailto:${priv.reporterEmail}`}>{priv.reporterEmail}</a></>}</p>
@@ -263,7 +272,7 @@ export default function Track() {
           trail={live?.exact ? c.trail : undefined}
           markers={[
             { lat: c.lat, lng: c.lng, color: PRIORITY_HEX[c.priority], pulse: c.status !== "closed", label: "Animal location", sub: c.landmark || c.species },
-            ...(c.responder && !(live && trip?.active) ? [{ kind: "org" as const, icon: "paw", lat: c.responder.lat, lng: c.responder.lng, color: "#157c52", label: c.responder.name, sub: "Rescue team base" }] : []),
+            ...(c.responder && !vol && !(live && trip?.active) ? [{ kind: "org" as const, icon: "paw", lat: c.responder.lat, lng: c.responder.lng, color: "#157c52", label: c.responder.name, sub: "Rescue team base" }] : []),
           ]}
         />
         <Card>
