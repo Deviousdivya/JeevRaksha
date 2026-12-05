@@ -23,6 +23,41 @@ function NotificationBell() {
   const ref = useRef<HTMLDivElement>(null);
   const unread = state.notifications.filter((n) => !n.read).length;
   useOutsideClose(ref, () => setOpen(false));
+  const [perm, setPerm] = useState<NotificationPermission | "unsupported">("unsupported");
+  const seen = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    if (typeof Notification !== "undefined") setPerm(Notification.permission);
+  }, []);
+
+  // Pop-up alerts for brand-new notifications (only after the first load, so old ones do not flood the screen).
+  useEffect(() => {
+    if (!state.notifications.length && seen.current === null) return;
+    if (seen.current === null) {
+      seen.current = new Set(state.notifications.map((x) => x.id));
+      return;
+    }
+    for (const x of state.notifications) {
+      if (seen.current.has(x.id)) continue;
+      seen.current.add(x.id);
+      if (!x.read && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        try {
+          new Notification("JeevRaksha", { body: x.text, tag: x.id });
+        } catch {
+          /* some browsers only allow notifications from a service worker */
+        }
+      }
+    }
+  }, [state.notifications]);
+
+  // Unread count in the tab title so it is noticeable from another tab.
+  useEffect(() => {
+    const original = document.title.replace(/^\(\d+\) /, "");
+    document.title = unread ? `(${unread}) ${original}` : original;
+    return () => {
+      document.title = original;
+    };
+  }, [unread]);
   return (
     <div className="relative" ref={ref}>
       <button
@@ -43,6 +78,11 @@ function NotificationBell() {
       {open && (
         <div className="absolute right-0 z-50 mt-2 max-h-96 w-80 overflow-auto rounded-2xl border border-slate-200 bg-white p-2 shadow-lift">
           <div className="px-2 py-1.5 text-xs font-bold uppercase tracking-wide text-slate-500">Notifications</div>
+          {perm === "default" && (
+            <button onClick={() => void Notification.requestPermission().then(setPerm)} className="mb-1 w-full rounded-xl bg-leaf-50 px-3 py-2 text-left text-xs font-semibold text-leaf-800 hover:bg-leaf-100">
+              Turn on pop-up alerts for new cases
+            </button>
+          )}
           {state.notifications.length === 0 && <p className="p-3 text-sm text-slate-500">You&apos;re all caught up.</p>}
           {state.notifications.slice(0, 20).map((n) => (
             <Link key={n.id} href={n.caseId ? `/track/${n.caseId}` : "#"} onClick={() => setOpen(false)} className="block rounded-xl p-2.5 text-sm hover:bg-slate-50">
@@ -122,6 +162,7 @@ export default function Nav() {
   if (staffSite && session) {
     if (session.role === "ngo") links.push({ href: "/ngo", label: "Dashboard" });
     if (session.role === "vet") links.push({ href: "/vet", label: "Dashboard" });
+    if (session.role === "volunteer") links.push({ href: "/volunteer", label: "Volunteer" });
     if (session.role === "admin") links.push({ href: "/admin", label: "Admin" });
   }
   if (APP_MODE === "console" && REPORT_URL) links.push({ href: REPORT_URL, label: "Public report site", external: true });
