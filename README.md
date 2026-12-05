@@ -56,6 +56,7 @@ Both are **the same Next.js codebase deployed as two Vercel projects** that talk
 | **Works offline** | Installable PWA. The report form opens with no signal; a report written offline is stored on the phone and **sent automatically** when the connection returns. A saved-reports banner shows progress. |
 | **Hindi + English** | One tap switches the citizen experience to Hindi (browser language auto-detected). The AI reads reports written in any language and summarises them in English for responders. |
 | **AI vision triage (Claude)** | When `ANTHROPIC_API_KEY` is set, every report (text + photo) gets a second opinion from Claude after dispatch: injuries, urgency, species mismatch, "does this look like a real incident". It can only **raise** urgency, never delay help, and is skipped silently if unavailable. |
+| **Community volunteers (the backup when no NGO responds)** | Anyone can sign up as a volunteer in a minute (safety pledge, range, animals they are comfortable with). When no NGO takes a case, nearby volunteers are alerted **in parallel with the authorities**; the first to claim wins, shares live GPS, updates the reporter through the masked chat and reports what they did. Unverified volunteers are only offered animals a layperson can safely attend (no snakes, wildlife, large or aggressive animals); admins can verify volunteers for wider scope. A claim that goes silent is released after 15 minutes and re-broadcast. |
 | **Live rescue tracking** | When the NGO starts a rescue, its console shares the phone's **real GPS** (with permission). The reporter watches the rescuer move on the map with a route, a live ETA and a breadcrumb trail; **arrival is detected automatically** (GPS within 80 m, poor fixes can't fake it), the rescuer confirms "reached the animal", the vet confirms "received at the clinic", and the diagnosis, treatment and medicines appear on the tracker as the vet records them. Strangers with only the case ID see a position blurred to ~100 m; the exact position and trail need the reporter's private link; tracking ends the moment the animal is handed to a vet. |
 | **Explainable, load-aware dispatch** | Nearest *approved* NGO within 60 km, nudged by species expertise and **current workload**, so one NGO is not buried while another is idle. The timeline states why: "5.2 km away, handles dogs, 2 active cases". Beyond 60 km a case goes straight to the authorities. |
 | **Masked messaging** | Reporter and rescuers chat inside the platform: no phone numbers exchanged. The reporter's private key lives only in their link/device. |
@@ -63,6 +64,16 @@ Both are **the same Next.js codebase deployed as two Vercel projects** that talk
 | **Predictive demand & coverage gaps** | Forecasts where rescues are likely in the next 6 hours (recency × time of day × severity) and flags hot areas with no nearby NGO. |
 | **Privacy by design** | Reporter name/phone/email/messages auto-erased 30 days after closure; reporters can erase their own data any time; public views carry no PII. |
 | **Admin go-live checklist & exports** | A real readiness panel computed from the deployment, plus CSV exports (no reporter PII), all audit-logged. |
+
+## The escalation ladder (nobody is left waiting)
+
+1. **Nearest approved NGO** within 60 km, matched by distance, species expertise and current workload (SLA 5 / 15 / 30 / 60 min by priority).
+2. **Next NGO** if the first declines or times out.
+3. **Authorities alerted *and* community volunteers alerted in parallel** (10 km first). A case that predates any volunteer, or one where a volunteer joins later, is offered to them automatically.
+4. **The reporter can push further:** "Alert more volunteers" widens the circle to 25 km, then 40 km (rate-limited), share the case on WhatsApp to recruit people, or mark it resolved if the animal is safe. Administrators see every unattended case, oldest first, and can broadcast wider or close duplicates and false reports.
+5. **Volunteer safety rails:** safety pledge at sign-up, a hazard gate by species and wording, at most 2 open claims each, no reporter identity (masked chat only), and a "release" button that re-opens the case for others.
+
+The production database starts **empty**: no sample organisations or cases are seeded unless `SEED_DEMO=true` is set for a local demo.
 
 ## How live tracking works (and its limits)
 
