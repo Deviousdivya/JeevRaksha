@@ -1,5 +1,5 @@
 "use client";
-import { Activity, ArrowRight, BellRing, Building2, Camera, CheckCircle2, Clock, HeartPulse, MapPinned, PawPrint, QrCode, Radar, ShieldCheck, Siren, Timer, WifiOff } from "lucide-react";
+import { Activity, ArrowRight, BellRing, Building2, Camera, CheckCircle2, Clock, HeartHandshake, HeartPulse, MapPinned, PawPrint, QrCode, Radar, ShieldCheck, Siren, Timer, WifiOff } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
@@ -9,11 +9,13 @@ import { usePoll } from "@/components/usePoll";
 import { Alert, Card, Loading, ORG_ICON, PRIORITY_HEX, Stat } from "@/components/ui";
 import { useT, type Key } from "@/lib/i18n";
 import { APP_MODE, CONSOLE_URL } from "@/lib/mode";
+import { HOME } from "@/lib/routes";
 import { CITY_CENTER } from "@/lib/seed";
 import type { Priority } from "@/lib/types";
 
 interface Overview {
   stats: { active: number; critical: number; closed: number; avgResponseMin: number };
+  responders?: { ngo: number; vet: number; shelter: number; volunteer: number };
   cases: { id: string; lat: number; lng: number; priority: Priority; species: string; status: string }[];
   orgs: { id: string; name: string; kind: string; lat: number; lng: number }[];
 }
@@ -38,7 +40,7 @@ function ConsoleHome() {
   const router = useRouter();
   useEffect(() => {
     if (!ready) return;
-    router.replace(session ? { ngo: "/ngo", vet: "/vet", admin: "/admin" }[session.role] : "/login");
+    router.replace(session ? HOME[session.role] : "/login");
   }, [ready, session, router]);
   return <Loading />;
 }
@@ -124,7 +126,7 @@ function PublicHome() {
         <Stat icon={Activity} value={st?.active ?? "–"} label={t("stats.active")} />
         <Stat icon={Siren} value={st?.critical ?? "–"} label={t("stats.critical")} tone="red" />
         <Stat icon={CheckCircle2} value={st?.closed ?? "–"} label={t("stats.helped")} tone="blue" />
-        <Stat icon={Clock} value={st ? (st.avgResponseMin ? `${st.avgResponseMin.toFixed(1)} min` : "–") : "–"} label={t("stats.avg")} tone="amber" />
+        <Stat icon={HeartHandshake} value={data?.responders ? data.responders.ngo + data.responders.vet + data.responders.shelter + data.responders.volunteer : "–"} label={t("stats.responders")} tone="amber" />
       </section>
 
       {/* ---------------- how it works ---------------- */}
@@ -175,7 +177,7 @@ function PublicHome() {
             <a href={consoleHref("/register")} className="inline-flex items-center gap-2 rounded-xl bg-white px-6 py-3.5 font-bold text-leaf-800 shadow-sm hover:bg-leaf-50">
               {t("cta.register")} <ArrowRight className="h-4 w-4" />
             </a>
-            <a href={consoleHref("/login")} className="inline-flex items-center rounded-xl border border-white/40 px-6 py-3.5 font-semibold text-white hover:bg-white/10">{t("cta.signin")}</a>
+            <a href={consoleHref("/volunteer/join")} className="inline-flex items-center gap-2 rounded-xl border border-white/40 px-6 py-3.5 font-semibold text-white hover:bg-white/10"><HeartHandshake className="h-4 w-4" /> {t("cta.volunteer")}</a>
           </div>
         </div>
       </section>
