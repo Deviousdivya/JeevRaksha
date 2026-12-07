@@ -1,0 +1,21 @@
+name: Heartbeat
+
+# Escalates overdue cases, emails alerted volunteers and runs housekeeping even when nobody has a page open.
+# GitHub's scheduler is best-effort (it can lag a few minutes); on Vercel Pro prefer a Vercel Cron entry
+# (`* * * * *` -> /api/cron/escalate), or any external pinger. Set repository secrets SITE_URL and CRON_SECRET.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call the heartbeat endpoint
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$SITE_URL" ] || [ -z "$CRON_SECRET" ]; then echo "SITE_URL / CRON_SECRET not set, skipping"; exit 0; fi
+          curl -fsS --retry 3 --retry-delay 5 -H "Authorization: Bearer $CRON_SECRET" "$SITE_URL/api/cron/escalate"
