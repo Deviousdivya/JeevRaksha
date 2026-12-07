@@ -53,17 +53,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const busy = useRef(false);
   /** Polling pauses while signed out (a 401) and resumes after login/registration. */
   const polling = useRef(true);
+  /** ETag of the last snapshot, so an unchanged poll is a cheap 304 that does not re-render anything. */
+  const etag = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!staffSite || busy.current || document.hidden || !polling.current) return;
     busy.current = true;
     try {
-      const r = await fetch("/api/console/state", { cache: "no-store" });
-      if (r.status === 401) {
+      const r = await fetch("/api/console/state", { cache: "no-store", headers: etag.current ? { "If-None-Match": etag.current } : undefined });
+      if (r.status === 304) {
+        /* nothing changed */
+      } else if (r.status === 401) {
+        etag.current = null;
         polling.current = false;
         setSession(null);
         setState(EMPTY);
       } else if (r.ok) {
+        etag.current = r.headers.get("ETag");
         const d = await r.json();
         setSession(d.session);
         setState(d.snapshot);
