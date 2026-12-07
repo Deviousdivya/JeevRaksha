@@ -1,24 +1,37 @@
 import { Pool, type PoolClient } from "pg";
 import { rankResponders } from "./assign.ts";
 import { DEMO_PASSWORD, demoEmail } from "./demo.ts";
+import { MIGRATIONS, SCHEMA_VERSION } from "./migrations.ts";
 import { buildSeed } from "./seed.ts";
 import { hashCode } from "./session.ts";
 import type { AppState, Case } from "./types.ts";
 
 const g = globalThis as unknown as { __jrPool?: Pool; __jrReady?: Promise<void> | null };
 
+export const dbSchemaVersion = SCHEMA_VERSION;
+
 export function pool(): Pool {
   if (!g.__jrPool) {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error("DATABASE_URL is not configured");
+    // Per-instance cap. On serverless every instance has its own pool, so (instances x DB_POOL_MAX) must stay under the
+    // database's connection limit: always use the provider's pooled (PgBouncer) URL in production.
+    const max = Math.min(50, Math.max(1, Number(process.env.DB_POOL_MAX) || 5));
     const p = new Pool({
       connectionString: url,
-      max: 5,
+      max,
       idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 10_000,
       query_timeout: 20_000,
       keepAlive: true,
     });
+    // Optional: keep everything in a named schema (staging side by side, or integration tests). Only reliable on a
+    // direct (non-pooled) connection, because transaction poolers do not keep session settings.
+    const schema = process.env.DB_SCHEMA;
+    if (schema) {
+      if (!/^[a-z_][a-z0-9_]{0,40}$/.test(schema)) throw new Error("DB_SCHEMA must be a simple lowercase identifier");
+      p.on("connect", (c) => void c.query(`SET search_path TO ${schema}`).catch(() => {}));
+    }
     // Neon drops idle/suspended connections. Without this handler the 'error' event is unhandled and
     // crashes the function instance, failing whatever request happens to be in flight.
     p.on("error", (e) => console.error("pg pool idle client error:", e.message));
@@ -26,8 +39,6 @@ export function pool(): Pool {
   }
   return g.__jrPool;
 }
-
-const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS schema_meta (k text PRIMARY KEY, v int NOT NULL);
@@ -156,8 +167,9 @@ function adminCredentials(): { email: string; password: string } {
 async function init(): Promise<void> {
   const client = await pool().connect();
   try {
+    if (process.env.DB_SCHEMA) await client.query(`CREATE SCHEMA IF NOT EXISTS ${process.env.DB_SCHEMA}`);
     // Fast path: already migrated (one cheap query instead of a dozen DDL statements per cold start).
-    const meta = (await client.query("SELECT to_regclass('public.schema_meta') AS t")).rows[0].t;
+    const meta = (await client.query("SELECT to_regclass('schema_meta') AS t")).rows[0].t;
     if (meta) {
       const v = (await client.query("SELECT v FROM schema_meta WHERE k='version'")).rows[0]?.v ?? 0;
       if (v >= SCHEMA_VERSION) return;
@@ -182,6 +194,11 @@ async function init(): Promise<void> {
         const a = adminCredentials();
         await insertUser(client, { id: "u_admin", email: a.email, password: a.password, role: "admin", orgId: "admin", name: "Administrator" });
       }
+    }
+    // Versioned migrations after the baseline: each applied once, in order, under the same advisory lock.
+    const current = (await client.query("SELECT v FROM schema_meta WHERE k='version'")).rows[0]?.v ?? 0;
+    for (const m of MIGRATIONS.filter((x) => x.v > Math.max(current, 3) || (x.v > current && current < 3)).sort((a, b) => a.v - b.v)) {
+      await client.query(m.sql);
     }
     await client.query("INSERT INTO schema_meta(k,v) VALUES('version',$1) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [SCHEMA_VERSION]);
     await client.query("COMMIT");

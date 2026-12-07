@@ -1,7 +1,7 @@
 import { startSession } from "@/lib/authcookie";
 import { rateLimit } from "@/lib/db";
 import { clientIp, fail, json, sameOrigin } from "@/lib/http";
-import { findUserByEmail, readOrgs } from "@/lib/repo";
+import { findUserByEmail, readOrg } from "@/lib/repo";
 import { checkCode } from "@/lib/session";
 
 const DUMMY = "00:00";
@@ -26,7 +26,7 @@ export async function POST(req: Request) {
 
   let name = user.name;
   if (user.role !== "admin") {
-    const org = (await readOrgs()).find((o) => o.id === user.org_id);
+    const org = user.org_id ? await readOrg(user.org_id) : null;
     if (!org) return fail("This organisation no longer exists", 401);
     name = org.name;
   }

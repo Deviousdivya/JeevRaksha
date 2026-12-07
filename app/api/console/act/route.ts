@@ -25,7 +25,7 @@ import {
 import { pool, removeDemoData } from "@/lib/db";
 import { fail, getSession, isValidId, json, originOf, sameOrigin } from "@/lib/http";
 import { mailHtml, sendMail } from "@/lib/mailer";
-import { createAdminUser, findUserById, forgetSessionCache, readAll, readCase, setUserDisabled, setUserPassword, withState } from "@/lib/repo";
+import { createAdminUser, findUserById, forgetSessionCache, readAll, readCase, readOrg, setUserDisabled, setUserPassword, withState } from "@/lib/repo";
 import { hashCode, newTempPassword, passwordProblem, type StaffSession } from "@/lib/session";
 import { SLA_MINUTES } from "@/lib/triage";
 import type { Case, Outcome, Treatment } from "@/lib/types";
@@ -51,7 +51,7 @@ class HttpError extends Error {
 }
 
 async function snapshot(session: StaffSession) {
-  const all = await readAll({ target: session.role === "admin" ? "admin" : `org:${session.orgId}`, includeAudit: session.role === "admin" });
+  const all = await readAll({ target: session.role === "admin" ? "admin" : `org:${session.orgId}`, includeAudit: session.role === "admin", role: session.role, orgId: session.orgId });
   return snapshotFor(session, all);
 }
 
@@ -83,7 +83,7 @@ export async function POST(req: Request) {
 
     if (action === "availability") {
       if (session.role === "admin") throw new HttpError("denied", 403);
-      await withState({}, (st) => ({ state: setOrgAvailable(st, session.orgId, b.available === true, now), result: null }));
+      await withState({ orgIds: [session.orgId] }, (st) => ({ state: setOrgAvailable(st, session.orgId, b.available === true, now), result: null }));
       return json({ snapshot: await snapshot(session) });
     }
 
@@ -95,7 +95,7 @@ export async function POST(req: Request) {
       if (session.role === "ngo" && rescuers.length === 0) throw new HttpError("An NGO needs at least one rescuer", 400);
       if (session.role === "volunteer" && species.length === 0) throw new HttpError("Pick at least one kind of animal you are comfortable helping", 400);
       const radiusKm = Math.max(1, Math.min(40, Math.round(Number(b.radiusKm) || 15)));
-      await withState({}, (st) => ({
+      await withState({ orgIds: [session.orgId] }, (st) => ({
         state: updateOrgProfile(
           st,
           session.orgId,
@@ -121,7 +121,7 @@ export async function POST(req: Request) {
         if (!isValidId(orgId)) throw new HttpError("Invalid organisation", 400);
         const note = s(b.note, 300);
         if (action === "reject" && note.length < 3) throw new HttpError("Please give the applicant a short reason", 400);
-        const target = (await readAll({ target: "x", includeAudit: false })).orgs.find((o) => o.id === orgId);
+        const target = (await readOrg(orgId)) ?? undefined;
         if (target?.email) {
           const origin = originOf(req);
           after(async () => {
@@ -142,7 +142,7 @@ export async function POST(req: Request) {
             });
           });
         }
-        await withState({}, (st) => {
+        await withState({ orgIds: [orgId] }, (st) => {
           if (!st.orgs.some((o) => o.id === orgId)) throw new HttpError("Organisation not found", 404);
           return {
             state: action === "reject" ? rejectOrg(st, orgId, note, session.email, now) : setOrgVerified(st, orgId, action === "approve", session.email, now, note),

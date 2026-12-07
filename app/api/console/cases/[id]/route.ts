@@ -1,5 +1,5 @@
 import { fail, getSession, isValidId, json } from "@/lib/http";
-import { readCase, readOrgs } from "@/lib/repo";
+import { readCase, readResponders } from "@/lib/repo";
 import { publicCase } from "@/lib/views";
 
 /** Case detail for signed-in staff. Reporter identity is included only for the responsible NGO (once accepted), the referred vet, and admin. */
@@ -10,7 +10,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   if (!isValidId(id)) return fail("Not found", 404);
   const c = await readCase(id);
   if (!c) return fail("Case not found", 404);
-  const orgs = await readOrgs();
+  const orgs = await readResponders();
   const owner =
     session.role === "admin" ||
     (session.role === "ngo" && c.orgId === session.orgId && c.accepted) ||

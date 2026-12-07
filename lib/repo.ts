@@ -11,6 +11,53 @@ export interface Load {
   openReported?: boolean;
   /** cases created at or after this time (duplicate screening) */
   recentSince?: number;
+  /** skip cases another transaction has locked instead of waiting (the background sweep) */
+  skipLocked?: boolean;
+  /** organisations to load by id even if they are not near any loaded case (profile edits, approvals) */
+  orgIds?: string[];
+  /** places a case is about to be created at, so the volunteers around them are loaded */
+  near?: { lat: number; lng: number }[];
+}
+
+/** Volunteers within this many km of a case are loaded with it (alert radius tops out at 40 km). */
+const VOLUNTEER_LOAD_KM = 42;
+
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** Bounding boxes (deduplicated, capped) around points, as parallel arrays for a single SQL unnest. */
+function boxes(points: { lat: number; lng: number }[], km: number) {
+  const seen = new Set<string>();
+  const out = { latMin: [] as number[], latMax: [] as number[], lngMin: [] as number[], lngMax: [] as number[] };
+  for (const p of points) {
+    const key = `${Math.round(p.lat * 10)}:${Math.round(p.lng * 10)}`;
+    if (seen.has(key) || seen.size >= 400) continue;
+    seen.add(key);
+    const dLat = km / 111;
+    const dLng = km / (111 * Math.max(0.2, Math.cos((p.lat * Math.PI) / 180)));
+    out.latMin.push(p.lat - dLat);
+    out.latMax.push(p.lat + dLat);
+    out.lngMin.push(p.lng - dLng);
+    out.lngMax.push(p.lng + dLng);
+  }
+  return out;
+}
+
+/**
+ * Responding organisations (NGOs, vets, shelters, authorities) are always loaded: there are few and every dispatch
+ * decision needs them. Volunteers can number in the thousands, so only those near a relevant case (or named
+ * explicitly) are loaded, via the geo index.
+ */
+async function loadOrgs(q: Q, points: { lat: number; lng: number }[], ids: string[]): Promise<Org[]> {
+  const b = boxes(points, VOLUNTEER_LOAD_KM);
+  const r = await q.query(
+    `SELECT data FROM orgs
+      WHERE kind IS DISTINCT FROM 'volunteer' OR id = ANY($1::text[])
+         OR EXISTS (SELECT 1 FROM unnest($2::float8[],$3::float8[],$4::float8[],$5::float8[]) AS b(a,z,c,d)
+                    WHERE orgs.lat BETWEEN b.a AND b.z AND orgs.lng BETWEEN b.c AND b.d)
+      ORDER BY id`,
+    [ids, b.latMin, b.latMax, b.lngMin, b.lngMax],
+  );
+  return r.rows.map((x) => x.data as Org);
 }
 
 const cases = (rows: { data: Case }[]) => rows.map((r) => r.data);
@@ -28,19 +75,24 @@ export async function withState<T>(
   const client: PoolClient = await pool().connect();
   try {
     await client.query("BEGIN");
-    const orgs = (await client.query("SELECT data FROM orgs ORDER BY id")).rows.map((r) => r.data as Org);
     const found = new Map<string, Case>();
     if (load.caseIds?.length) {
       for (const c of cases((await client.query("SELECT data FROM cases WHERE id = ANY($1) FOR UPDATE", [load.caseIds])).rows)) found.set(c.id, c);
     }
     if (load.openReported) {
-      for (const c of cases((await client.query("SELECT data FROM cases WHERE status='reported' FOR UPDATE")).rows)) found.set(c.id, c);
+      const lock = load.skipLocked ? "FOR UPDATE SKIP LOCKED" : "FOR UPDATE";
+      for (const c of cases((await client.query(`SELECT data FROM cases WHERE status='reported' ${lock}`)).rows)) found.set(c.id, c);
     }
     if (load.recentSince !== undefined) {
       for (const c of cases((await client.query("SELECT data FROM cases WHERE created_at >= $1", [load.recentSince])).rows)) {
         if (!found.has(c.id)) found.set(c.id, c);
       }
     }
+    const orgs = await loadOrgs(
+      client,
+      [...[...found.values()].map((c) => ({ lat: c.lat, lng: c.lng })), ...(load.near ?? [])],
+      [...(load.orgIds ?? []), ...[...found.values()].map((c) => c.volunteer?.orgId).filter((x): x is string => !!x)],
+    );
     // Active-case count per responder, so dispatch can balance workload instead of piling onto the nearest NGO.
     const loadRows = await client.query(
       "SELECT org_id, count(*)::int AS n FROM cases WHERE status <> 'closed' AND data->>'accepted'='true' AND org_id IS NOT NULL GROUP BY org_id",
@@ -63,9 +115,19 @@ export async function withState<T>(
   }
 }
 
-export async function readOrgs(): Promise<Org[]> {
+let respCache: { at: number; rows: Org[] } | null = null;
+/** NGOs, vets, shelters and authorities (never volunteers): the few organisations a case view needs to name. Cached 5 s. */
+export async function readResponders(): Promise<Org[]> {
+  if (respCache && Date.now() - respCache.at < 5000) return respCache.rows;
   await ensureSchema();
-  return (await pool().query("SELECT data FROM orgs ORDER BY id")).rows.map((r) => r.data);
+  const rows = (await pool().query("SELECT data FROM orgs WHERE kind IS DISTINCT FROM 'volunteer' ORDER BY id")).rows.map((r) => r.data as Org);
+  respCache = { at: Date.now(), rows };
+  return rows;
+}
+
+export async function readOrg(id: string): Promise<Org | null> {
+  await ensureSchema();
+  return (await pool().query("SELECT data FROM orgs WHERE id=$1", [id])).rows[0]?.data ?? null;
 }
 
 export async function readCase(id: string): Promise<Case | null> {
@@ -80,14 +142,45 @@ export async function readCaseByAnimal(animalId: string): Promise<Case | null> {
   return r.rows[0]?.data ?? null;
 }
 
-export async function readAll(opts: { target: string; includeAudit: boolean }) {
+export async function readAll(opts: { target: string; includeAudit: boolean; role: "admin" | "ngo" | "vet" | "volunteer"; orgId: string }) {
   await ensureSchema();
   const p = pool();
+  const empty = { rows: [] as { data: unknown }[] };
+  let orgsQ: Promise<{ rows: { data: unknown }[] }>;
+  let casesQ: Promise<{ rows: { data: unknown }[] }>;
+  if (opts.role === "volunteer") {
+    // A volunteer's whole world: their own profile, the cases they hold, and open cases inside their own range.
+    const me = (await p.query("SELECT data FROM orgs WHERE id=$1", [opts.orgId])).rows[0]?.data as Org | undefined;
+    orgsQ = Promise.resolve(me ? { rows: [{ data: me }] } : empty);
+    const b = me ? boxes([{ lat: me.lat, lng: me.lng }], Math.min(41, (me.radiusKm ?? 15) + 1)) : null;
+    casesQ = b
+      ? p.query(
+          `SELECT data FROM cases WHERE status <> 'closed'
+             AND (data->'volunteer'->>'orgId' = $1 OR (data ? 'broadcast' AND lat BETWEEN $2 AND $3 AND lng BETWEEN $4 AND $5))
+           ORDER BY created_at DESC LIMIT 300`,
+          [opts.orgId, b.latMin[0], b.latMax[0], b.lngMin[0], b.lngMax[0]],
+        )
+      : Promise.resolve(empty);
+  } else {
+    orgsQ =
+      opts.role === "admin"
+        ? p.query(`(SELECT data FROM orgs WHERE kind IS DISTINCT FROM 'volunteer')
+                   UNION ALL (SELECT data FROM orgs WHERE kind='volunteer' ORDER BY (data->>'createdAt')::bigint DESC NULLS LAST LIMIT 300)`)
+        : p.query("SELECT data FROM orgs WHERE kind IS DISTINCT FROM 'volunteer' ORDER BY id");
+    // Every open case (so none ever drops off the board), plus the most recent closed ones for history.
+    casesQ = p.query(
+      `SELECT data FROM (
+          (SELECT created_at, data FROM cases WHERE status <> 'closed' ORDER BY created_at DESC LIMIT 1000)
+          UNION ALL
+          (SELECT created_at, data FROM cases WHERE status = 'closed' ORDER BY created_at DESC LIMIT 150)
+        ) t ORDER BY created_at DESC`,
+    );
+  }
   const [o, c, n, a] = await Promise.all([
-    p.query("SELECT data FROM orgs ORDER BY id"),
-    p.query("SELECT data FROM cases ORDER BY created_at DESC LIMIT 400"),
+    orgsQ,
+    casesQ,
     p.query("SELECT data FROM notifications WHERE to_key=$1 ORDER BY at DESC LIMIT 40", [opts.target]),
-    opts.includeAudit ? p.query("SELECT data FROM audit ORDER BY at DESC LIMIT 100") : Promise.resolve({ rows: [] }),
+    opts.includeAudit ? p.query("SELECT data FROM audit ORDER BY at DESC LIMIT 100") : Promise.resolve(empty),
   ]);
   return {
     orgs: o.rows.map((r) => r.data) as Org[],
@@ -97,14 +190,37 @@ export async function readAll(opts: { target: string; includeAudit: boolean }) {
   };
 }
 
-export async function readOverview(): Promise<{ cases: Case[]; orgs: Org[] }> {
+/** Everything the public map and counters need, computed in SQL so the numbers stay correct at any volume. */
+export async function readOverview() {
   await ensureSchema();
   const p = pool();
-  const [o, c] = await Promise.all([
-    p.query("SELECT data FROM orgs ORDER BY id"),
-    p.query("SELECT data FROM cases ORDER BY created_at DESC LIMIT 400"),
+  const since = Date.now() - 90 * 86_400_000;
+  const [o, c, s, rs] = await Promise.all([
+    p.query("SELECT data FROM orgs WHERE kind IN ('ngo','vet','shelter') AND data->>'verified'='true' ORDER BY id"),
+    p.query("SELECT data FROM cases WHERE status <> 'closed' ORDER BY created_at DESC LIMIT 1000"),
+    p.query(
+      `SELECT count(*) FILTER (WHERE status <> 'closed')::int AS active,
+              count(*) FILTER (WHERE status <> 'closed' AND priority = 'critical')::int AS critical,
+              count(*) FILTER (WHERE status = 'closed')::int AS closed,
+              COALESCE(avg(((data->>'firstResponseAt')::bigint - created_at) / 60000.0) FILTER (WHERE data ? 'firstResponseAt' AND created_at > $1), 0)::float AS avg
+         FROM cases`,
+      [since],
+    ),
+    p.query(
+      `SELECT count(*) FILTER (WHERE kind='ngo' AND data->>'verified'='true')::int AS ngo,
+              count(*) FILTER (WHERE kind='vet' AND data->>'verified'='true')::int AS vet,
+              count(*) FILTER (WHERE kind='shelter' AND data->>'verified'='true')::int AS shelter,
+              count(*) FILTER (WHERE kind='volunteer' AND data->>'available'='true')::int AS volunteer
+         FROM orgs`,
+    ),
   ]);
-  return { orgs: o.rows.map((r) => r.data), cases: c.rows.map((r) => r.data) };
+  const st = s.rows[0];
+  return {
+    cases: c.rows.map((x) => x.data as Case),
+    orgs: o.rows.map((x) => x.data as Org),
+    stats: { active: st.active as number, critical: st.critical as number, closed: st.closed as number, avgResponseMin: st.avg as number },
+    responders: rs.rows[0] as { ngo: number; vet: number; shelter: number; volunteer: number },
+  };
 }
 
 export async function readPhoto(caseId: string): Promise<string | null> {
@@ -116,20 +232,42 @@ export async function readPhoto(caseId: string): Promise<string | null> {
 
 const slaFor = (c: { priority: keyof typeof SLA_MINUTES }) => SLA_MINUTES[c.priority];
 
+/** Run follow-up work after the HTTP response is sent (serverless platforms freeze un-awaited promises). */
+export async function runAfterResponse(fn: () => Promise<unknown>): Promise<void> {
+  try {
+    const { after } = await import("next/server");
+    after(() => fn().catch((e) => console.error(JSON.stringify({ level: "error", msg: "background task failed", error: (e as Error).message }))));
+  } catch {
+    void fn().catch(() => {});
+  }
+}
+
+let lastSweep = 0;
+/**
+ * Pages poll constantly; the sweep must not run per poll. At most once per 10 s per instance (the scheduled job in
+ * /api/cron/escalate is the real guarantee), and the sweep itself skips cases that are mid-update.
+ */
+export async function sweepIfDue(origin = ""): Promise<number> {
+  const t = Date.now();
+  if (t - lastSweep < 10_000) return 0;
+  lastSweep = t;
+  return sweepEscalations(t, 0, origin);
+}
+
 /**
  * Escalate cases whose NGO offer outlived its SLA. A cheap read decides whether any case is overdue,
  * so the (locking) write transaction only runs when there is real work. Returns how many changed.
  */
 export async function sweepEscalations(now = Date.now(), skewMs = 0, origin = ""): Promise<number> {
   await ensureSchema();
-  if (origin) void import("./volunteerAlerts.ts").then((m) => m.sendPendingVolunteerEmails(origin)).catch(() => {});
+  if (origin) await runAfterResponse(() => import("./volunteerAlerts.ts").then((m) => m.sendPendingVolunteerEmails(origin)));
   const r = await pool().query("SELECT data FROM cases WHERE status='reported'");
   const overdue = cases(r.rows).filter(
     (c) => (!c.accepted && !c.escalatedToAuthority && now + skewMs - c.offeredAt >= slaFor(c) * 60_000) || (c.volunteer?.status === "claimed" && now + skewMs - c.volunteer.claimedAt > 15 * 60_000) ||
       (c.escalatedToAuthority && !c.accepted && !c.volunteer && !c.broadcast),
   );
   if (!overdue.length) return 0;
-  return withState({ openReported: true }, (s) => {
+  return withState({ openReported: true, skipLocked: true }, (s) => {
     const next = runEscalation(s, now + skewMs, slaFor);
     return { state: next, result: next.cases.filter((c, i) => c !== s.cases[i]).length || overdue.length };
   });

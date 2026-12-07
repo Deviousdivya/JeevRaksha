@@ -95,14 +95,19 @@ export function publicCase(c: Case, orgs: Org[], exact = false, now = Date.now()
 }
 
 /** Coarse public map: no text, coordinates rounded to ~100 m. */
-export function publicOverview(cases: Case[], orgs: Org[]) {
+export function publicOverview(
+  cases: Case[],
+  orgs: Org[],
+  /** database-computed counters; when given they replace the ones derived from the (possibly partial) case list */
+  agg?: { stats: { active: number; critical: number; closed: number; avgResponseMin: number }; responders: { ngo: number; vet: number; shelter: number; volunteer: number } },
+) {
   const open = cases.filter((c) => c.status !== "closed");
   const responded = cases.filter((c) => c.firstResponseAt);
   const avg = responded.length
     ? responded.reduce((a, c) => a + (c.firstResponseAt! - c.createdAt), 0) / responded.length / 60000
     : 0;
   return {
-    stats: {
+    stats: agg?.stats ?? {
       active: open.length,
       critical: open.filter((c) => c.priority === "critical").length,
       closed: cases.filter((c) => c.status === "closed").length,
@@ -120,7 +125,7 @@ export function publicOverview(cases: Case[], orgs: Org[]) {
       .filter((o) => o.verified && o.kind !== "authority" && o.kind !== "volunteer")
       .map((o) => ({ id: o.id, name: o.name, kind: o.kind, lat: o.lat, lng: o.lng })),
     /** how many responders are on the network (volunteers are counted, never pinned, to protect them) */
-    responders: {
+    responders: agg?.responders ?? {
       ngo: orgs.filter((o) => o.kind === "ngo" && o.verified).length,
       vet: orgs.filter((o) => o.kind === "vet" && o.verified).length,
       shelter: orgs.filter((o) => o.kind === "shelter" && o.verified).length,
