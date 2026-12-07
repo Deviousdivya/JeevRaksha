@@ -23,12 +23,10 @@ ${cta ? `<p style="margin:20px 0 0"><a href="${esc(cta.url)}" style="background:
 </div></body></html>`;
 }
 
-/**
- * Send an email through Resend. Never throws: email is best-effort and must not break the request that
- * triggered it. Returns whether the provider accepted the message.
- */
-export async function sendMail(m: Mail): Promise<boolean> {
-  if (!features().email) return false;
+type Outcome = "sent" | "retry" | "reject";
+
+/** One delivery attempt through Resend. "retry" = worth trying again later (network, 429, 5xx); "reject" = never will work. */
+async function deliver(m: Mail): Promise<{ outcome: Outcome; error?: string }> {
   try {
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -36,10 +34,63 @@ export async function sendMail(m: Mail): Promise<boolean> {
       body: JSON.stringify({ from: process.env.MAIL_FROM, to: [m.to], subject: m.subject, text: m.text, html: m.html }),
       signal: AbortSignal.timeout(8000),
     });
-    if (!r.ok) console.error("mail provider rejected message:", r.status);
-    return r.ok;
+    if (r.ok) return { outcome: "sent" };
+    return { outcome: r.status === 429 || r.status >= 500 ? "retry" : "reject", error: `provider status ${r.status}` };
   } catch (e) {
-    console.error("mail send failed:", (e as Error).message);
-    return false;
+    return { outcome: "retry", error: (e as Error).message };
   }
+}
+
+/**
+ * Send an email. Never throws: email is best-effort and must not break the request that triggered it. A temporary
+ * failure is saved to the outbox and retried by the heartbeat (see drainOutbox). Returns whether it went out now.
+ */
+export async function sendMail(m: Mail): Promise<boolean> {
+  if (!features().email) return false;
+  const r = await deliver(m);
+  if (r.outcome === "sent") return true;
+  console.error(JSON.stringify({ level: "warn", msg: "mail not delivered", outcome: r.outcome, error: r.error }));
+  if (r.outcome === "retry") {
+    try {
+      const { pool } = await import("./db.ts");
+      await pool().query("INSERT INTO email_outbox(to_addr,subject,body_text,body_html,next_at,created_at,last_error) VALUES($1,$2,$3,$4,$5,$5,$6)", [m.to, m.subject, m.text, m.html ?? null, Date.now() + 60_000, r.error ?? null]);
+    } catch {
+      /* the outbox itself is best-effort */
+    }
+  }
+  return false;
+}
+
+const MAX_ATTEMPTS = 6;
+
+/** Retry queued emails with exponential backoff (1, 2, 4, 8, 16 min), then give up. Safe to run concurrently. */
+export async function drainOutbox(now = Date.now()): Promise<{ sent: number; failed: number }> {
+  if (!features().email) return { sent: 0, failed: 0 };
+  const { pool } = await import("./db.ts");
+  const client = await pool().connect();
+  let sent = 0;
+  let failed = 0;
+  try {
+    await client.query("BEGIN");
+    const rows = (await client.query("SELECT * FROM email_outbox WHERE sent_at IS NULL AND NOT failed AND next_at <= $1 ORDER BY next_at LIMIT 20 FOR UPDATE SKIP LOCKED", [now])).rows;
+    for (const row of rows) {
+      const r = await deliver({ to: row.to_addr, subject: row.subject, text: row.body_text, html: row.body_html ?? undefined });
+      if (r.outcome === "sent") {
+        await client.query("UPDATE email_outbox SET sent_at=$2, attempts=attempts+1 WHERE id=$1", [row.id, now]);
+        sent++;
+      } else {
+        const attempts = row.attempts + 1;
+        const dead = r.outcome === "reject" || attempts >= MAX_ATTEMPTS;
+        await client.query("UPDATE email_outbox SET attempts=$2, failed=$3, next_at=$4, last_error=$5 WHERE id=$1", [row.id, attempts, dead, now + 60_000 * 2 ** (attempts - 1), r.error ?? null]);
+        if (dead) failed++;
+      }
+    }
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error(JSON.stringify({ level: "error", msg: "outbox drain failed", error: (e as Error).message }));
+  } finally {
+    client.release();
+  }
+  return { sent, failed };
 }
