@@ -4,13 +4,14 @@ const isConsole = process.env.NEXT_PUBLIC_APP_MODE === "console";
 // tile/glyph/sprite hosts. Everything else (frames, plugins, base URI, form targets) is locked down.
 const csp = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com",
+  "script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com https://challenges.cloudflare.com",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https://tiles.openfreemap.org https://server.arcgisonline.com",
   "font-src 'self' data:",
-  "connect-src 'self' https://tiles.openfreemap.org https://server.arcgisonline.com https://vitals.vercel-insights.com https://va.vercel-scripts.com",
+  "connect-src 'self' https://tiles.openfreemap.org https://server.arcgisonline.com https://vitals.vercel-insights.com https://va.vercel-scripts.com https://challenges.cloudflare.com",
   "worker-src 'self' blob:",
-  "child-src blob:",
+  "child-src blob: https://challenges.cloudflare.com",
+  "frame-src https://challenges.cloudflare.com",
   "manifest-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",

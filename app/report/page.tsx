@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import Map from "@/components/Map";
 import PlaceSearch from "@/components/PlaceSearch";
+import Turnstile, { turnstileConfigured } from "@/components/Turnstile";
 import { Alert, Btn, Card, PriorityBadge } from "@/components/ui";
 import { useT, type Key } from "@/lib/i18n";
 import { addMyCase, enqueueReport } from "@/lib/localCases";
@@ -74,6 +75,8 @@ export default function Report() {
   const [done, setDone] = useState<Done | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [humanToken, setHumanToken] = useState<string | null>(null);
+  const [humanReset, setHumanReset] = useState(0);
   const landmarkTouched = useRef(false);
   const errRef = useRef<HTMLDivElement>(null);
 
@@ -145,20 +148,25 @@ export default function Report() {
     if (description.trim().length < 5) return problem(t("err.desc"));
     if (!/^[0-9+\-\s()]{6,20}$/.test(contact.trim())) return problem(t("err.phone"));
     if (!ack) return problem(t("err.ack"));
+    if (turnstileConfigured && navigator.onLine && !humanToken) return problem("Please complete the human check below.");
     const payload = { species, type, description, photo, lat: pos.lat, lng: pos.lng, landmark, name, contact: contact.trim(), email: email.trim() || undefined, safetyAck: true };
 
     // No connection: keep the report on the device and send it automatically later.
     const saveOffline = () => {
-      if (enqueueReport(payload)) setDone({ kind: "offline" });
+      if (enqueueReport({ ...payload, queued: true })) setDone({ kind: "offline" });
       else problem("Your device has no free storage to save this report offline. Please try again when you have a connection.");
     };
     if (!navigator.onLine) return saveOffline();
 
     setBusy(true);
     try {
-      const r = await fetch("/api/reports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const r = await fetch("/api/reports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, turnstile: humanToken }) });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) return problem(`${j.error ?? "Could not send the report. Please try again."} (code ${r.status})`);
+      if (!r.ok) {
+        setHumanToken(null);
+        setHumanReset((n) => n + 1);
+        return problem(`${j.error ?? "Could not send the report. Please try again."} (code ${r.status})`);
+      }
       addMyCase({ id: j.id, key: j.key, at: Date.now(), species });
       setDone({ kind: "sent", id: j.id, key: j.key, preview });
     } catch {
@@ -298,6 +306,7 @@ export default function Report() {
             </label>
             <div ref={errRef}>{error && <div className="mt-4"><Alert tone="error">{error}</Alert></div>}</div>
             <div className="mt-5">
+              <div className="mb-3"><Turnstile onToken={setHumanToken} resetKey={humanReset} /></div>
               <Btn type="submit" variant="accent" size="lg" disabled={busy} className="w-full sm:w-auto">
                 <Send className="h-4 w-4" /> {busy ? t("rep.sending") : t("rep.send")}
               </Btn>

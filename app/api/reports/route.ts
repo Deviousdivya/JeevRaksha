@@ -1,6 +1,7 @@
 import { after } from "next/server";
 import { assessWithClaude } from "@/lib/aitriage";
 import { rateLimit } from "@/lib/db";
+import { turnstileEnabled, verifyTurnstile } from "@/lib/turnstile";
 import { applyAiAssessment, submitCase } from "@/lib/engine";
 import { features } from "@/lib/features";
 import { clientIp, fail, json, originOf, sameOrigin } from "@/lib/http";
@@ -50,13 +51,20 @@ export async function POST(req: Request) {
     photo = b.photo as string;
   }
 
+  // Bot check. A report saved offline cannot carry a fresh token, so those get a much stricter rate limit instead.
+  if (turnstileEnabled()) {
+    const human = await verifyTurnstile(b.turnstile, clientIp(req));
+    if (!human && !(b.queued === true && (await rateLimit(`report-q:${clientIp(req)}`, 3, 60 * 60 * 1000)))) {
+      return fail("Please complete the human check and try again.", 400);
+    }
+  }
   if (!(await rateLimit(`report:${clientIp(req)}`, 8, 60 * 60 * 1000))) {
     return fail("Too many reports from this network. If this is an emergency, call your local animal helpline.", 429);
   }
 
   const now = Date.now();
   const key = newReporterKey();
-  const id = await withState({ recentSince: now - 3 * 60 * 60 * 1000 }, (s) => {
+  const id = await withState({ recentSince: now - 3 * 60 * 60 * 1000, near: [{ lat, lng }] }, (s) => {
     const r = submitCase(
       s,
       {
